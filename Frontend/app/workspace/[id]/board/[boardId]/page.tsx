@@ -2,10 +2,10 @@
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ArrowLeft, Clock, Terminal, Download, Filter, MapPin, Search, List, Map } from "lucide-react";
+import { ArrowLeft, Clock, Terminal, Download, Filter, MapPin, Search, List, Map, QrCode, FileText, FileBarChart } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { Header } from "@/components/ui/header";
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import {
   Table,
   TableBody,
@@ -34,11 +34,96 @@ import {
 import { useAppContext } from "@/app/context/index";
 import { Badge } from "@/components/ui/badge";
 import { TimeEntry } from "./types";
+import { TimeTrackingButton } from "./components/TimeTrackingButton";
 import axios from "@/app/utils/axiosConfig";
+import { isCareManagementLabel, isLowCatCareManagementLabel, isOwnerOrSupport } from "@/lib/access";
+import dynamic from "next/dynamic";
+
+const LeafletMap = dynamic(
+  () => import("@/components/ui/leaflet-map").then(m => m.LeafletMap),
+  { ssr: false }
+);
 
 interface Board {
   id: string;
   name: string;
+  label?: string;
+}
+
+type BoardLabel = 'Job Management' | 'Care Management - NDIS - Certification' | 'Care Management - NDIS - Verification' | 'Care Management - SaH' | 'Care Management - SaH - Low Cat' | 'No Label';
+
+const LABEL_COLORS: Record<NonNullable<BoardLabel>, string> = {
+  'Job Management': 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-300',
+  'Care Management - NDIS - Certification': 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300',
+  'Care Management - NDIS - Verification': 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-300',
+  'Care Management - SaH': 'bg-teal-100 text-teal-800 dark:bg-teal-900 dark:text-teal-300',
+  'Care Management - SaH - Low Cat': 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900 dark:text-cyan-300',
+  'No Label': 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-300',
+};
+
+function tickActiveEntryDurations(prev: TimeEntry[]): TimeEntry[] {
+  const activeIdx = prev.findIndex((entry) => !entry.endTime);
+  if (activeIdx === -1) return prev;
+  const row = prev[activeIdx];
+  const updated = [...prev];
+  updated[activeIdx] = {
+    ...row,
+    duration: Math.floor((Date.now() - new Date(row.startTime).getTime()) / 1000),
+  };
+  return updated;
+}
+
+function secondsToHMSStr(totalSeconds: number): string {
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatTimeEntryDuration(entry: TimeEntry): string {
+  if (!entry.endTime) {
+    if (!entry.startTime) return "0s";
+    const elapsed = Math.floor((Date.now() - new Date(entry.startTime).getTime()) / 1000);
+    return secondsToHMSStr(elapsed);
+  }
+  const dur = Number(entry.duration);
+  if (Number.isFinite(dur) && dur > 0) return secondsToHMSStr(dur);
+  if (entry.startTime && entry.endTime) {
+    const elapsed = Math.floor(
+      (new Date(entry.endTime).getTime() - new Date(entry.startTime).getTime()) / 1000
+    );
+    return secondsToHMSStr(elapsed);
+  }
+  return "0s";
+}
+
+type LeafletMarker = {
+  id: string;
+  lat: number;
+  lng: number;
+  address?: string;
+  label: string;
+};
+
+function mapTimeEntriesToLeafletMarkers(entries: TimeEntry[]): LeafletMarker[] {
+  return entries.map((e) => ({
+    id: e.id,
+    lat: e.location!.lat,
+    lng: e.location!.lng,
+    address: e.location?.address,
+    label: e.taskName,
+  }));
+}
+
+function handleLeafletMarkerClick(
+  marker: Pick<LeafletMarker, "id">,
+  entriesWithLocation: TimeEntry[],
+  setSelectedEntry: Dispatch<SetStateAction<TimeEntry | null>>
+): void {
+  const entry = entriesWithLocation.find((e) => e.id === marker.id) ?? null;
+  setSelectedEntry((prev) => (prev?.id === marker.id ? null : entry));
 }
 
 export default function BoardDetail() {
@@ -47,7 +132,7 @@ export default function BoardDetail() {
   const id = pathname.split('/')[2];
   const boardId = pathname.split('/').pop();
   const [board, setBoard] = useState<Board>();
-  const { workspaces, user } = useAppContext();
+  const { workspaces, user, setCurrentWorkspaceId } = useAppContext();
   const workspace = workspaces.find(w => w.id.toString() === id);
   const [timeTrackingEnabled, setTimeTrackingEnabled] = useState(false);
   const [timeEntries, setTimeEntries] = useState<TimeEntry[]>([]);
@@ -59,31 +144,63 @@ export default function BoardDetail() {
   const [selectedEntry, setSelectedEntry] = useState<TimeEntry | null>(null);
   const [loadingBoards, setLoadingBoards] = useState(false);
   const ITEMS_PER_PAGE = 10;
+  const isOwnerOrSupportUser = isOwnerOrSupport(user);
+  const isWorkspaceOwner = user.role === "isoplus_user" && workspace?.user_role === "owner";
+  const isWorkspaceAdmin = user.role === "isoplus_user" && workspace?.user_role === "admin";
+  const canAccessThisWorkspace = isOwnerOrSupportUser || isWorkspaceOwner || isWorkspaceAdmin;
+  const canUseTimeTracking = isOwnerOrSupportUser;
 
   const calcDuration = (startTime: any, endTime: any) => {
-    return Math.floor((new Date(endTime).getTime() - new Date(startTime).getTime()) / 60000);
+    return Math.floor((new Date(endTime).getTime() - new Date(startTime).getTime()) / 1000);
   };
+
+  useEffect(() => {
+    if (workspace === undefined) return;
+    if (!canAccessThisWorkspace) {
+      router.replace("/workspace/access-denied");
+    }
+  }, [workspace, canAccessThisWorkspace, router]);
+
+  useEffect(() => {
+    if (id) {
+      setCurrentWorkspaceId(id);
+    }
+    return () => {
+      setCurrentWorkspaceId(null);
+    };
+  }, [id, setCurrentWorkspaceId]);
 
   useEffect(() => {
     const abortController = new AbortController();
 
     const fetchBoardData = async () => {
       try {
-        // Fetch boards data
         setLoadingBoards(true);
         const boardsResponse = await axios.get(
-          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/workspaces/boards?workspaceId=${id}`,
+          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/boards?id=${boardId}`,
           {
             signal: abortController.signal
           }
         );
 
         if (!abortController.signal.aborted) {
-          const boardData: Board = boardsResponse.data.board.find((b: any) => b.id == boardId);
+          const boardData: Board = boardsResponse.data.board;
           setBoard(boardData);
+
+          const currentBoardData = {
+            boardId: boardId,
+            boardName: boardData?.name || `Board ${boardId}`,
+            boardLabel: boardData?.label || 'No Label',
+            workspaceId: id,
+            workspaceName: workspace?.name || `Workspace ${id}`,
+            timestamp: new Date().toISOString()
+          };
+
+          sessionStorage.setItem('currentBoard', JSON.stringify(currentBoardData));
+          console.log('Board data stored in session storage:', currentBoardData);
         }
-      } catch (error) {
-        if (!axios.isCancel(error)) {
+      } catch (error: any) {
+        if (error.name != "CanceledError" && error.name != "AbortError") {
           console.error("Error fetching board data:", error);
         }
       } finally {
@@ -98,103 +215,60 @@ export default function BoardDetail() {
     return () => {
       abortController.abort();
     };
-  }, [])
+  }, [id, boardId, workspace])
 
-  // First useEffect for initial data fetching
-  useEffect(() => {
-    const abortController = new AbortController();
-
-    const fetchData = async () => {
-      try {
-        // Fetch time tracking data
-        const timetracking = await axios.get(
-          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/timetracks?workspaceId=${id}&boardId=${boardId}`,
-          {
-            signal: abortController.signal
-          }
-        );
-
-        if (!abortController.signal.aborted) {
-          const data: TimeEntry[] = timetracking.data.tasks.map((entry: any) => ({
-            id: entry.id,
-            taskName: entry.taskName,
-            startTime: entry.startTime ?? "",
-            endTime: entry.endTime ?? "",
-            duration: entry.endTime && entry.startTime ? calcDuration(entry.startTime, entry.endTime) : 0,
-            location: {
-              lat: 0,
-              lng: 0,
-              address: entry.location ?? "",
-            },
-            userId: user.id,
-            userName: user.name,
-            notes: entry.notes
-          }));
-          setTimeEntries(data);
-        }
-
-      } catch (error) {
-        if (!axios.isCancel(error)) {
-          console.error("Error fetching data:", error);
-        }
-      }
-    };
-
-    fetchData();
-
-    return () => {
-      abortController.abort();
-    };
-  }, []);
-
-  const getTimeTrackingStatus = async () => {
+  const fetchTimeEntries = useCallback(async () => {
     try {
-      const response = await axios.get(
-        `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/timetracks/status?workspaceId=${id}&boardId=${boardId}`, {}
+      if (!id || !boardId || !canUseTimeTracking) return;
+      const timetracking = await axios.get(
+        `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/timetracks?workspaceId=${id}&boardId=${boardId}`
       );
-      if (response.data.active) {
-        setTimeTrackingEnabled(true);
-        setTimeEntries(prev => {
-          const matchedEntry = prev.find(entry => entry.id === response.data.taskId);
-          if (!matchedEntry) return prev;
-          return [
-            { ...matchedEntry, endTime: "" },
-            ...prev.filter(entry => entry.id !== response.data.taskId)
-          ];
-        });
+      const data: TimeEntry[] = timetracking.data.tasks.map((entry: any) => ({
+        id: entry.id,
+        taskName: entry.taskName,
+        startTime: entry.startTime ?? "",
+        endTime: entry.endTime ?? null,
+        duration: entry.duration ?? 0,
+        location: entry.location?.lat
+          ? { lat: entry.location.lat, lng: entry.location.lng, address: entry.location.address ?? "" }
+          : null,
+        userId: entry.userId ?? user.id,
+        userName: entry.userName ?? user.name,
+        notes: entry.notes
+      }));
+      setTimeEntries(data);
+    } catch (error: any) {
+      if (error.name !== "CanceledError" && error.name !== "AbortError") {
+        console.error("Error fetching time entries:", error);
       }
-    } catch (error) {
-      console.error("Error fetching time tracking status:", error);
     }
-  };
+  }, [id, boardId, user.id, user.name, canUseTimeTracking]);
 
   useEffect(() => {
-    let intervalId: NodeJS.Timeout;
-    if (timeTrackingEnabled) {
-      getTimeTrackingStatus();
+    fetchTimeEntries();
+  }, [fetchTimeEntries]);
 
-      intervalId = setInterval(() => {
-        setTimeEntries(prev => {
-          const activeEntry = prev.find(entry => !entry.endTime);
-          if (!activeEntry) return prev;
-
-          const updatedEntry = {
-            ...activeEntry,
-            duration: Math.floor((new Date().getTime() - new Date(activeEntry.startTime).getTime()) / 60000)
-          };
-
-          return [updatedEntry, ...prev.filter(entry => entry.endTime)];
-        });
-      }, 1000);
-    }
+  useEffect(() => {
+    if (!canUseTimeTracking || !timeTrackingEnabled) return;
+    const intervalId = setInterval(() => {
+      setTimeEntries(tickActiveEntryDurations);
+    }, 1000);
     return () => clearInterval(intervalId);
-  }, [timeTrackingEnabled]);
+  }, [timeTrackingEnabled, canUseTimeTracking]);
 
   if (!workspace || !board) {
     return null;
   }
 
-  // Filter time entries
+  const isCareManagementBoard = isCareManagementLabel(board.label);
+  const isLowCatBoard = isLowCatCareManagementLabel(board.label);
+  const isNdisCertificationOrVerificationBoard =
+    board.label === 'Care Management - NDIS - Certification' ||
+    board.label === 'Care Management - NDIS - Verification';
+  const canAccessInvoiceGenerator =
+    (isCareManagementBoard || isLowCatBoard || isNdisCertificationOrVerificationBoard) &&
+    (isOwnerOrSupportUser || isWorkspaceOwner || isWorkspaceAdmin);
+
   const filteredEntries = timeEntries.filter(entry => {
     const matchesSearch = entry.taskName.toLowerCase().includes(searchQuery.toLowerCase());
 
@@ -209,41 +283,17 @@ export default function BoardDetail() {
     return matchesSearch && matchesStatus && matchesLocation;
   });
 
-  // Paginate entries
   const totalPages = Math.ceil(filteredEntries.length / ITEMS_PER_PAGE);
   const paginatedEntries = filteredEntries.slice(
     (currentPage - 1) * ITEMS_PER_PAGE,
     currentPage * ITEMS_PER_PAGE
   );
 
-  // Format duration
-  const formatDuration = (entry: TimeEntry) => {
-    let durationInMinutes: number;
-
-    if (!entry.endTime) {
-      if (!entry.startTime) {
-        return `${entry.duration}m`;
-      }
-      // For active entries, calculate duration from start time to now
-      durationInMinutes = Math.floor(
-        (new Date().getTime() - new Date(entry.startTime).getTime()) / 60000
-      );
-    } else {
-      durationInMinutes = entry.duration;
-    }
-
-    const hours = Math.floor(durationInMinutes / 60);
-    const minutes = durationInMinutes % 60;
-    return `${hours}h ${minutes}m`;
-  };
-
-  // Format date for display
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
     return date.toLocaleString('en-AU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
   };
 
-  // Get entries with location for map view
   const entriesWithLocation = filteredEntries.filter(entry => entry.location !== null);
 
   return (
@@ -267,32 +317,109 @@ export default function BoardDetail() {
                 <h1 className="text-3xl font-bold mb-2 bg-clip-text text-transparent bg-gradient-to-r from-primary to-primary/80">
                   {board.name}
                 </h1>
-                <p className="text-muted-foreground font-mono text-sm">ID: {board.id}</p>
+                <div className="flex items-center gap-2">
+                  <p className="text-muted-foreground font-mono text-sm">ID: {boardId}</p>
+                  {board.label && board.label !== 'No Label' && (
+                    <Badge variant="outline" className={LABEL_COLORS[board.label as NonNullable<BoardLabel>]}>
+                      {board.label}
+                    </Badge>
+                  )}
+                </div>
               </div>
+              {canUseTimeTracking && (
+                <TimeTrackingButton
+                  workspaceId={id}
+                  boardId={boardId ?? ""}
+                  setTimeTrackingEnabled={setTimeTrackingEnabled}
+                  onSessionChange={fetchTimeEntries}
+                />
+              )}
             </div>
           </Card>
 
           {/* Board Actions */}
-          {(user.role == "support_admin" || user.role == "owner") && (
+          {(user.role == "support_admin" || user.role == "owner" || user.role == "isoplus_user") && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {/* Configuration Card */}
+              {/* Configuration Card - Only for Owner and Support Admin */}
+              {(user.role == "support_admin" || user.role == "owner") && (
+                <Card className="p-6 space-y-4 card-hover">
+                  <div className="bg-primary/10 w-12 h-12 rounded-full flex items-center justify-center">
+                    <Terminal className="h-6 w-6 text-primary" />
+                  </div>
+                  <div>
+                    <h2 className="text-xl font-semibold">Configuration</h2>
+                    <p className="text-muted-foreground mb-4 text-sm">
+                      Configure board settings and options
+                    </p>
+                    <Button
+                      onClick={() => router.push(`/workspace/${id}/board/${boardId}/configuration`)}
+                      className="w-full"
+                    >
+                      Configure Board
+                    </Button>
+                  </div>
+                </Card>
+              )}
+
+              {/* QR Generator Card */}
               <Card className="p-6 space-y-4 card-hover">
                 <div className="bg-primary/10 w-12 h-12 rounded-full flex items-center justify-center">
-                  <Terminal className="h-6 w-6 text-primary" />
+                  <QrCode className="h-6 w-6 text-primary" />
                 </div>
                 <div>
-                  <h2 className="text-xl font-semibold">Configuration</h2>
+                  <h2 className="text-xl font-semibold">QR Generator</h2>
                   <p className="text-muted-foreground mb-4 text-sm">
-                    Configure board settings and options
+                    Create QR codes for your forms, documents, or any other links.
                   </p>
                   <Button
-                    onClick={() => router.push(`/workspace/${id}/board/${board.id}/configuration`)}
+                    onClick={() => router.push(`/workspace/${id}/board/${boardId}/qr-generator`)}
                     className="w-full"
                   >
-                    Configure Board
+                    Generate QR Code
                   </Button>
                 </div>
               </Card>
+
+              {canAccessInvoiceGenerator && (
+                <Card className="p-6 space-y-4 card-hover">
+                  <div className="bg-primary/10 w-12 h-12 rounded-full flex items-center justify-center">
+                    <FileText className="h-6 w-6 text-primary" />
+                  </div>
+                  <div>
+                    <h2 className="text-xl font-semibold">Invoice Generator</h2>
+                    <p className="text-muted-foreground mb-4 text-sm">
+                      Generate professional service invoices
+                    </p>
+                    <Button
+                      onClick={() => router.push(`/workspace/${id}/board/${boardId}/invoice-generator`)}
+                      className="w-full"
+                    >
+                      Generate Invoice
+                    </Button>
+                  </div>
+                </Card>
+              )}
+
+              {/* Monthly Statement Card (SaH care management boards only; hidden for Low Cat and NDIS) */}
+              {isCareManagementBoard && !isLowCatBoard && !board?.label?.includes('NDIS') && (
+                <Card className="p-6 space-y-4 card-hover">
+                  <div className="bg-primary/10 w-12 h-12 rounded-full flex items-center justify-center">
+                    <FileBarChart className="h-6 w-6 text-primary" />
+                  </div>
+                  <div>
+                    <h2 className="text-xl font-semibold">Monthly Statement</h2>
+                    <p className="text-muted-foreground mb-4 text-sm">
+                      View detailed monthly service statements
+                    </p>
+                    <Button
+                      onClick={() => router.push(`/workspace/${id}/board/${boardId}/monthly-statement`)}
+                      className="w-full"
+                    >
+                      View Statement
+                    </Button>
+                  </div>
+                </Card>
+              )}
 
               {/* Time Tracking Card */}
               {false && (<Card className="p-6 space-y-4 card-hover">
@@ -333,8 +460,7 @@ export default function BoardDetail() {
               </Card>)}
             </div>)}
 
-          {/* Time Tracking Entries */}
-          {timeEntries.length > 0 && (
+          {canUseTimeTracking && timeEntries.length > 0 && (
             <Card className="p-6 shadow-lg">
               <div className="flex items-center justify-between mb-6">
                 <div>
@@ -427,14 +553,14 @@ export default function BoardDetail() {
                           </TableCell>
                           <TableCell className="font-medium">{entry.taskName}</TableCell>
                           <TableCell>{entry.startTime ? formatDate(entry.startTime) : ""}</TableCell>
-                          <TableCell>{formatDuration(entry)}</TableCell>
+                          <TableCell>{formatTimeEntryDuration(entry)}</TableCell>
                           <TableCell>
                             {entry.location ? (
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 className="gap-1 text-primary"
-                                onClick={() => router.push(`/workspace/${id}/board/${board.id}/location/${entry.id}`)}
+                                onClick={() => router.push(`/workspace/${id}/board/${boardId}/location/${entry.id}`)}
                               >
                                 <MapPin className="h-3 w-3" />
                                 View Location
@@ -447,7 +573,7 @@ export default function BoardDetail() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => router.push(`/workspace/${id}/board/${board.id}/location/${entry.id}`)}
+                              onClick={() => router.push(`/workspace/${id}/board/${boardId}/location/${entry.id}`)}
                             >
                               View Details
                             </Button>
@@ -507,120 +633,55 @@ export default function BoardDetail() {
               ) : (
                 /* Map View */
                 <div className="space-y-4">
-                  <div className="bg-muted rounded-lg p-4 text-center">
-                    <p className="text-muted-foreground">
-                      Showing {entriesWithLocation.length} time entries with location data
-                    </p>
-                  </div>
-
-                  <div className="relative h-[500px] bg-muted rounded-lg overflow-hidden">
-                    {/* This would be replaced with an actual map component */}
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="text-center">
-                        <p className="text-muted-foreground mb-2">Map View</p>
-                        <Button
-                          variant="outline"
-                          onClick={() => router.push(`/workspace/${id}/board/${board.id}/map-view`)}
-                        >
-                          View Full Map
-                        </Button>
+                  <div className="rounded-lg overflow-hidden relative z-0">
+                    {entriesWithLocation.length === 0 ? (
+                      <div className="h-[500px] bg-muted flex items-center justify-center rounded-lg">
+                        <p className="text-muted-foreground">No location data to display</p>
                       </div>
-                    </div>
-
-                    {/* Sample map markers */}
-                    {entriesWithLocation.slice(0, 5).map((entry, index) => (
-                      <div
-                        key={entry.id}
-                        className="absolute w-6 h-6 bg-primary rounded-full flex items-center justify-center cursor-pointer"
-                        style={{
-                          left: `${20 + (index * 15)}%`,
-                          top: `${30 + (index * 10)}%`
-                        }}
-                        onClick={() => setSelectedEntry(entry)}
-                      >
-                        <MapPin className="h-4 w-4 text-white" />
-                      </div>
-                    ))}
-
-                    {/* Selected entry popup */}
-                    {selectedEntry && (
-                      <div
-                        className="absolute bg-card p-4 rounded-lg shadow-lg w-64"
-                        style={{
-                          left: '50%',
-                          top: '50%',
-                          transform: 'translate(-50%, -50%)'
-                        }}
-                      >
-                        <div className="flex justify-between items-start mb-2">
-                          <h3 className="font-medium">{selectedEntry.taskName}</h3>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 w-6 p-0"
-                            onClick={() => setSelectedEntry(null)}
-                          >
-                            ×
-                          </Button>
-                        </div>
-                        <p className="text-sm text-muted-foreground mb-1">
-                          {formatDate(selectedEntry.startTime)}
-                        </p>
-                        <p className="text-sm text-muted-foreground mb-1">
-                          Duration: {formatDuration(selectedEntry)}
-                        </p>
-                        {selectedEntry.location && (
-                          <p className="text-sm mb-3">{selectedEntry.location.address}</p>
-                        )}
-                        <div className="flex justify-between">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => router.push(`/workspace/${id}/board/${boardId}/location/${selectedEntry.id}`)}
-                          >
-                            View Details
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => window.open(`https://www.google.com/maps/search/?api=1&query=${selectedEntry.location?.lat},${selectedEntry.location?.lng}`, '_blank')}
-                          >
-                            Google Maps
-                          </Button>
-                        </div>
-                      </div>
+                    ) : (
+                      <LeafletMap
+                        height="500px"
+                        markers={mapTimeEntriesToLeafletMarkers(entriesWithLocation)}
+                        onMarkerClick={(marker) =>
+                          handleLeafletMarkerClick(marker, entriesWithLocation, setSelectedEntry)
+                        }
+                      />
                     )}
                   </div>
 
-                  {/* List of locations */}
-                  <div className="mt-4">
-                    <h3 className="text-lg font-medium mb-3">All Locations</h3>
-                    <div className="space-y-2">
-                      {entriesWithLocation.slice(0, 5).map((entry) => (
-                        <div key={entry.id} className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/50">
-                          <div>
-                            <p className="font-medium">{entry.taskName}</p>
-                            <p className="text-sm text-muted-foreground">{entry.location?.address}</p>
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => router.push(`/workspace/${id}/board/${boardId}/location/${entry.id}`)}
-                          >
-                            View
-                          </Button>
-                        </div>
-                      ))}
-                      {entriesWithLocation.length > 5 && (
+                  {/* Selected entry card */}
+                  {selectedEntry && (
+                    <div className="p-4 border rounded-lg bg-card shadow flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                      <div>
+                        <p className="font-semibold">{selectedEntry.taskName}</p>
+                        <p className="text-sm text-muted-foreground">{formatDate(selectedEntry.startTime)} · {formatTimeEntryDuration(selectedEntry)}</p>
+                        {selectedEntry.location?.address && (
+                          <p className="text-sm mt-1">{selectedEntry.location.address}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button variant="outline" size="sm" onClick={() => router.push(`/workspace/${id}/board/${boardId}/location/${selectedEntry.id}`)}>
+                          View Details
+                        </Button>
                         <Button
                           variant="outline"
-                          className="w-full"
-                          onClick={() => router.push(`/workspace/${id}/board/${boardId}/map-view`)}
+                          size="sm"
+                          onClick={() => window.open(`https://www.google.com/maps/search/?api=1&query=${selectedEntry.location?.lat},${selectedEntry.location?.lng}`, '_blank')}
                         >
-                          View All Locations
+                          Google Maps
                         </Button>
-                      )}
+                        <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => setSelectedEntry(null)}>×</Button>
+                      </div>
                     </div>
+                  )}
+
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm text-muted-foreground">
+                      Showing {entriesWithLocation.length} time entr{entriesWithLocation.length !== 1 ? "ies" : "y"} with location
+                    </p>
+                    <Button variant="outline" size="sm" onClick={() => router.push(`/workspace/${id}/board/${boardId}/map-view`)}>
+                      View Full Map
+                    </Button>
                   </div>
                 </div>
               )}

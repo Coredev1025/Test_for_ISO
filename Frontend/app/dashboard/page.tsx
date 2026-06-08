@@ -12,9 +12,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import Spinner from "@/components/ui/spin";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "@/app/utils/axiosConfig";
-import { Search, History, Terminal, Download, Filter, AlertTriangle, AlertCircle, Info, Bug, XCircle, RollerCoaster } from "lucide-react";
+import { isAxiosError } from "axios";
+import { Search, Terminal, Download, Filter, AlertTriangle, AlertCircle, Info, Bug, XCircle, ChevronRight, LayoutGrid } from "lucide-react";
 import { Header } from "@/components/ui/header";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -27,6 +28,65 @@ import {
 } from "@/components/ui/select";
 import { useAppContext } from "../context";
 import { PaginationNext, PaginationPrevious, PaginationItem, PaginationLink } from "@/components/ui/pagination";
+import { showFetchSuccessToast, showFetchErrorToast, showSuccessToast, showErrorToast } from "@/lib/toast-utils";
+import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import { dedupeByKey } from "@/app/utils/requestDedupe";
+
+interface ItemValue {
+  attributeId: string;
+  attributeName: string;
+  attributeType: string;
+  data: any;
+}
+
+interface LogMetadata {
+  source?: string;
+  ip?: string;
+  email?: string;
+  userId?: string;
+  userRole?: string;
+  timestamp?: string;
+  level?: string;
+  message?: string;
+  errorType?: string;
+  attributeId?: string;
+  diagnosticInfo?: {
+    attributeIdValid?: boolean;
+    attributeIdFormat?: boolean;
+    hasStatusCode?: boolean;
+    hasResponseData?: boolean;
+    hasRequestPayload?: boolean;
+    timestamp?: string;
+  };
+  apiContext?: {
+    statusCode?: number;
+    responseData?: any;
+    requestPayload?: any;
+    errorDetails?: any;
+  };
+  requestContext?: {
+    method?: string;
+    url?: string;
+    userAgent?: string;
+    referer?: string;
+    workspaceId?: string;
+    boardId?: string;
+  };
+  stackTrace?: string;
+  operationType?: string;
+  operation?: string;
+  success?: boolean;
+  requestId?: string;
+  itemValues?: ItemValue[];
+  uploadDetails?: {
+    uploadId?: string;
+    fileName?: string;
+    fileSize?: number;
+    mimeType?: string;
+  };
+  [key: string]: any;
+}
 
 interface Log {
   id: string;
@@ -34,7 +94,53 @@ interface Log {
   level: string;
   message: string;
   source: string;
-  details: Object;
+  details: {
+    metadata: LogMetadata;
+  };
+};
+
+function filenameFromContentDisposition(cd: string | undefined): string {
+  if (!cd) return "portal-users.csv";
+  const star = /filename\*=(?:UTF-8'')?([^;\n]+)/i.exec(cd);
+  if (star?.[1]) {
+    const v = star[1].trim().replace(/^["']|["']$/g, "");
+    try {
+      return decodeURIComponent(v.replace(/\+/g, " "));
+    } catch {
+      return v;
+    }
+  }
+  const quoted = /filename="([^"]+)"/i.exec(cd);
+  if (quoted?.[1]) return quoted[1];
+  const single = /filename='([^']+)'/i.exec(cd);
+  if (single?.[1]) return single[1];
+  return "portal-users.csv";
+}
+
+async function messageFromUserExportAxiosError(err: unknown): Promise<string> {
+  if (!isAxiosError(err) || !err.response) {
+    return isAxiosError(err) && err.message ? err.message : "Failed to export users.";
+  }
+  const { status, data } = err.response;
+  if (data instanceof Blob) {
+    try {
+      const t = await data.text();
+      const j = JSON.parse(t) as { message?: string };
+      if (j?.message) return j.message;
+    } catch {
+    }
+  }
+  if (status === 401) return "Authentication required. Please sign in again.";
+  if (status === 403) return "You don't have permission to export users.";
+  if (status === 502) return "Could not reach ISO+™ while building the export. Try again later.";
+  if (status === 500) return "Server error while exporting. Try again later.";
+  return "Failed to export users.";
+}
+
+const secureRandom = () => {
+  const buf = new Uint32Array(1);
+  globalThis.crypto.getRandomValues(buf);
+  return buf[0] / 2 ** 32;
 };
 
 // Mock data for audit trail
@@ -51,7 +157,7 @@ const generateAuditTrail = () => Array.from({ length: 50 }, (_, i) => {
     "Updated workspace settings",
     "Generated PDF document",
     "Updated business configuration",
-    "Connected to Xero",
+    "Connected accounting integration",
     "Updated integration settings"
   ];
 
@@ -65,12 +171,12 @@ const generateAuditTrail = () => Array.from({ length: 50 }, (_, i) => {
   return {
     id: `audit - ${i + 1} `,
     timestamp: date.toISOString(),
-    action: actions[Math.floor(Math.random() * actions.length)],
-    user: users[Math.floor(Math.random() * users.length)],
-    ipAddress: `192.168.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)} `,
+    action: actions[Math.floor(secureRandom() * actions.length)],
+    user: users[Math.floor(secureRandom() * users.length)],
+    ipAddress: `192.168.${Math.floor(secureRandom() * 255)}.${Math.floor(secureRandom() * 255)} `,
     details: {
-      resourceId: `resource - ${Math.floor(Math.random() * 1000)} `,
-      changes: Math.random() > 0.5 ? { before: "old value", after: "new value" } : null
+      resourceId: `resource - ${Math.floor(secureRandom() * 1000)} `,
+      changes: secureRandom() > 0.5 ? { before: "old value", after: "new value" } : null
     }
   };
 });
@@ -96,109 +202,228 @@ const LOG_LEVEL_ICONS: Record<LogLevel, React.ReactNode> = {
 function WorkspacesList() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState("");
-  const { workspaces, setWorkspaces } = useAppContext();
+  const { user, workspaces, setWorkspaces } = useAppContext();
   const [isLoading, setLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextAfter, setNextAfter] = useState<string | null>(null);
+  const [debouncedQuery, setDebouncedQuery] = useState("");
 
-  const filteredWorkspaces = workspaces.filter(item =>
-    item.id.toString().includes(searchQuery.toLowerCase()) ||
-    item.name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredWorkspaces = workspaces;
 
   useEffect(() => {
-    const abortController = new AbortController();
+    const t = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!user?.role) return;
+
+    let cancelled = false;
+    const dedupeKey = `workspaces:first:${user.role}:${debouncedQuery}`;
 
     const fetchWorkspaces = async () => {
-      if (workspaces.length === 0) {
-        setLoading(true);
-        try {
-          const response = await axios.get(
-            `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/workspaces`,
-            {
-              withCredentials: true,
-              signal: abortController.signal
-            }
-          );
+      setLoading(true);
+      try {
+        setWorkspaces([]);
+        setHasMore(false);
+        setNextAfter(null);
 
-          const sortedWorkspace = [...response.data.workspace].sort((a, b) =>
-            a.name.localeCompare(b.name)
-          );
+        const response = await dedupeByKey(dedupeKey, () =>
+          axios.get(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/workspaces`, {
+            withCredentials: true,
+            params: {
+              limit: 50,
+              ...(debouncedQuery ? { q: debouncedQuery } : {}),
+              ...(debouncedQuery ? { includeDetails: true } : {}),
+            },
+          })
+        );
 
-          setWorkspaces(sortedWorkspace);
+        if (cancelled) return;
 
-          if (response.data.workspace.length === 1) {
-            router.push(`/workspace/${response.data.workspace[0].id}`);
-          }
-        } catch (error) {
-          if (!axios.isCancel(error)) {
-            console.error("Error fetching workspaces:", error);
-          }
+        let sortedWorkspace: any[] = [];
+
+        const workspaceList = response?.data?.workspace;
+        if (!Array.isArray(workspaceList)) {
+          throw new Error("Invalid workspaces response");
         }
-        setLoading(false);
+
+        workspaceList.forEach((workspace: any) => {
+          if ((user.role == "support_admin" || user.role == "owner" || workspace?.user_role == "owner" || workspace?.user_role == "admin" || workspace?.user_role == "restricted_member" || workspace?.user_role == "full_member")) {
+            sortedWorkspace.push(workspace);
+          }
+        })
+
+        sortedWorkspace = [...sortedWorkspace].sort((a, b) => a.name.localeCompare(b.name));
+
+        setWorkspaces(sortedWorkspace);
+        setHasMore(Boolean(response?.data?.hasMore));
+        setNextAfter(response?.data?.nextAfter || null);
+
+        if (!debouncedQuery && sortedWorkspace.length === 0) {
+          router.replace("/access-denied");
+          return;
+        }
+
+        showFetchSuccessToast("Workspaces");
+
+        if (user.role === "isoplus_user" && sortedWorkspace.length === 1) {
+          router.push(`/workspace/${sortedWorkspace[0].id}`);
+        }
+      } catch (error: any) {
+        if (cancelled) return;
+        if (error.name !== "CanceledError" && error.name !== "AbortError") {
+          console.error("Error fetching workspaces:", error);
+          showFetchErrorToast("workspaces", error.response?.data?.message || "Failed to load workspaces");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchWorkspaces();
 
     return () => {
-      abortController.abort();
-      setLoading(false);
+      cancelled = true;
     };
-  }, [workspaces.length]);
+  }, [debouncedQuery, router, setWorkspaces, user.role]);
+
+  const loadMore = async () => {
+    if (isLoadingMore) return;
+    if (!hasMore) return;
+    const after = nextAfter;
+    if (!after) return;
+
+    setIsLoadingMore(true);
+    try {
+      const response = await axios.get(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/workspaces`, {
+        withCredentials: true,
+        params: {
+          limit: 50,
+          after,
+          ...(debouncedQuery ? { q: debouncedQuery } : {}),
+          ...(debouncedQuery ? { includeDetails: true } : {}),
+        }
+      });
+
+      const workspaceList = response?.data?.workspace;
+      if (!Array.isArray(workspaceList)) {
+        throw new Error("Invalid workspaces response");
+      }
+
+      const allowed = workspaceList.filter((workspace: any) =>
+        (user.role == "support_admin" || user.role == "owner" || workspace?.user_role == "owner" || workspace?.user_role == "admin" || workspace?.user_role == "restricted_member" || workspace?.user_role == "full_member")
+      );
+
+      const merged = [...workspaces, ...allowed];
+      const deduped = Array.from(new Map(merged.map((w: any) => [String(w.id), w])).values());
+      const sorted = [...deduped].sort((a: any, b: any) => (a?.name || '').localeCompare(b?.name || ''));
+
+      setWorkspaces(sorted);
+      setHasMore(Boolean(response?.data?.hasMore));
+      setNextAfter(response?.data?.nextAfter || null);
+    } catch (error: any) {
+      console.error("Error fetching more workspaces:", error);
+      showFetchErrorToast("workspaces", error.response?.data?.message || "Failed to load more workspaces");
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
 
   return (
-    <Card className="p-6 shadow-sm">
-      <div className="flex justify-between items-center mb-6">
-        <h3 className="text-xl font-semibold">Your Workspaces</h3>
-        <div className="relative w-72">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
+    <Card className="overflow-hidden border-border/80 p-6 shadow-sm sm:p-8">
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <LayoutGrid className="h-5 w-5" aria-hidden />
+          </div>
+          <div>
+            <h3 className="text-lg font-semibold tracking-tight sm:text-xl">Workspaces</h3>
+            <p className="text-sm text-muted-foreground">
+              Open a workspace to manage boards and settings
+            </p>
+          </div>
+        </div>
+        <div className="relative w-full sm:w-80">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input
-            placeholder="Search by workspace ID or name..."
+            placeholder="Search by ID or name..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-9"
+            className="h-10 border-border/80 pl-9"
+            aria-label="Search workspaces"
           />
         </div>
       </div>
 
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Workspace ID</TableHead>
-            <TableHead>Name</TableHead>
-            <TableHead>Actions</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {filteredWorkspaces.map((workspace) => (
-            <TableRow key={workspace.id}>
-              <TableCell className="font-mono">{workspace.id}</TableCell>
-              <TableCell>{workspace.name}</TableCell>
-              <TableCell>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => router.push(`/workspace/${workspace.id} `)}
-                >
-                  Open Workspace
-                </Button>
-              </TableCell>
+      <div className="rounded-xl border border-border/60 bg-muted/20">
+        <Table>
+          <TableHeader>
+            <TableRow className="border-border/60 hover:bg-transparent">
+              <TableHead className="w-[28%] font-medium">Workspace ID</TableHead>
+              <TableHead className="font-medium">Name</TableHead>
+              <TableHead className="w-[160px] text-right font-medium"> </TableHead>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      {isLoading ?
-        <div className="text-center py-8 text-muted-foreground">
-          Loading workspaces...
-          <span className="ml-2"><Spinner /></span>
+          </TableHeader>
+          <TableBody>
+            {isLoading ? (
+              Array.from({ length: 5 }).map((_, i) => (
+                <TableRow key={`sk-${i}`} className="border-border/40">
+                  <TableCell><Skeleton className="h-4 w-full max-w-[140px]" /></TableCell>
+                  <TableCell><Skeleton className="h-4 w-3/4 max-w-[200px]" /></TableCell>
+                  <TableCell className="text-right"><Skeleton className="ml-auto h-8 w-24" /></TableCell>
+                </TableRow>
+              ))
+            ) : (
+              filteredWorkspaces.map((workspace) => (
+                <TableRow
+                  key={workspace.id}
+                  className="group border-border/40 transition-colors hover:bg-muted/40"
+                >
+                  <TableCell className="font-mono text-xs text-muted-foreground sm:text-sm">
+                    {workspace.id}
+                  </TableCell>
+                  <TableCell className="font-medium">{workspace.name}</TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="gap-1 text-primary hover:bg-primary/10 hover:text-primary"
+                      onClick={() => router.push(`/workspace/${String(workspace.id).trim()}`)}
+                    >
+                      Open
+                      <ChevronRight className="h-4 w-4 opacity-70 transition-transform group-hover:translate-x-0.5" aria-hidden />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+
+      {!isLoading && filteredWorkspaces.length === 0 && (
+        <div className="py-10 text-center text-sm text-muted-foreground">
+          No workspaces match your search.
         </div>
-        :
-        filteredWorkspaces.length === 0 && (
-          <div className="text-center py-8 text-muted-foreground">
-            No workspaces found matching your search.
-          </div>
-        )
-      }
-    </Card >
+      )}
+
+      {hasMore && !isLoading && (
+        <div className="flex justify-center border-t border-border/40 pt-6">
+          <Button variant="outline" onClick={loadMore} disabled={isLoadingMore} className="min-w-[140px]">
+            {isLoadingMore ? (
+              <span className="inline-flex items-center gap-2">
+                <Spinner />
+                Loading…
+              </span>
+            ) : (
+              "Load more"
+            )}
+          </Button>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -226,7 +451,7 @@ function GlobalAuditTrail() {
   });
 
   return (
-    <Card className="p-6">
+    <Card className="border-border/80 p-6 shadow-sm sm:p-8">
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold">Global Audit Trail</h1>
@@ -298,7 +523,7 @@ function GlobalAuditTrail() {
           {filteredAuditTrail.map((item) => (
             <TableRow key={item.id}>
               <TableCell className="whitespace-nowrap">
-                {new Date(item.timestamp).toLocaleString()}
+                {new Date(item.timestamp).toLocaleString('en-AU')}
               </TableCell>
               <TableCell>{item.action}</TableCell>
               <TableCell>{item.user}</TableCell>
@@ -306,7 +531,7 @@ function GlobalAuditTrail() {
               <TableCell className="max-w-xs truncate">
                 {item.details.changes ? (
                   <span className="text-muted-foreground">
-                    Changed from "{item.details.changes.before}" to "{item.details.changes.after}"
+                    Changed from &quot;{item.details.changes.before}&quot; to &quot;{item.details.changes.after}&quot;
                   </span>
                 ) : (
                   <span className="text-muted-foreground">
@@ -323,14 +548,27 @@ function GlobalAuditTrail() {
 }
 
 function GlobalApplicationLogs() {
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [levelFilter, setLevelFilter] = useState<string>("all");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [expandedLog, setExpandedLog] = useState<string | null>(null);
   const [isLoading, setLoading] = useState(false);
   const [logs, setLogs] = useState<Log[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
-  const [logsPerPage, setLogsPerPage] = useState(10);
+  const [logsPerPage, setLogsPerPage] = useState(20);
+  const [totalLogs, setTotalLogs] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [knownSources, setKnownSources] = useState<string[]>([]);
+  const hasLoadedOnce = useRef(false);
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedSearch(searchInput);
+    }, 400);
+
+    return () => clearTimeout(handler);
+  }, [searchInput]);
 
   useEffect(() => {
     const abortController = new AbortController();
@@ -338,29 +576,70 @@ function GlobalApplicationLogs() {
     const fetchLogs = async () => {
       setLoading(true);
       try {
+        const params: Record<string, string | number> = {
+          page: currentPage,
+          limit: logsPerPage,
+        };
+
+        if (debouncedSearch) {
+          params.search = debouncedSearch;
+        }
+        if (levelFilter !== "all") {
+          params.level = levelFilter;
+        }
+        if (sourceFilter !== "all") {
+          params.source = sourceFilter;
+        }
+
         const response = await axios.get(
           `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/log`,
           {
+            params,
             signal: abortController.signal,
             withCredentials: true,
           }
         );
-        const formattedLogs = response.data.map((item: any, i: number) => ({
-          id: `log-${i + 1}`,
+
+        const { items, total, page, totalPages: apiTotalPages } = response.data;
+
+        const formattedLogs: Log[] = items.map((item: any, i: number) => ({
+          id: item._id || `log-${(page - 1) * logsPerPage + i + 1}`,
           timestamp: item.timestamp,
-          level: item.level.toUpperCase(),
+          level: (item.level || '').toUpperCase(),
           message: item.message,
-          source: item.metadata.source,
+          source: item.metadata?.source || 'Unknown',
           details: {
             metadata: {
-              ...item.metadata
+              ...(item.metadata || {})
             }
           }
         }));
+
         setLogs(formattedLogs);
-      } catch (error) {
-        if (!axios.isCancel(error)) {
+        setTotalLogs(total);
+        setTotalPages(apiTotalPages || Math.ceil(total / logsPerPage) || 1);
+
+        if (page !== currentPage) {
+          setCurrentPage(page);
+        }
+
+        setKnownSources((prev) => {
+          const combined = new Set(prev);
+          formattedLogs
+            .map((log) => log.source)
+            .filter((source): source is string => Boolean(source))
+            .forEach((source) => combined.add(source));
+          return Array.from(combined);
+        });
+
+        if (!hasLoadedOnce.current) {
+          showFetchSuccessToast("Application logs");
+          hasLoadedOnce.current = true;
+        }
+      } catch (error: any) {
+        if (error.name !== "CanceledError" && error.name !== "AbortError") {
           console.error("Error fetching logs:", error);
+          showFetchErrorToast("application logs", error.response?.data?.message || "Failed to load application logs");
         }
       }
       setLoading(false);
@@ -372,33 +651,34 @@ function GlobalApplicationLogs() {
       abortController.abort();
       setLoading(false);
     };
-  }, []);
+  }, [currentPage, logsPerPage, debouncedSearch, levelFilter, sourceFilter]);
 
-  useEffect(() => {
+  const uniqueSources = knownSources.length
+    ? knownSources
+    : Array.from(new Set(logs.map(log => log.source).filter(Boolean)));
+
+  const handleSearchChange = (value: string) => {
+    setSearchInput(value);
     setCurrentPage(1);
-  }, [searchQuery, levelFilter, sourceFilter, logsPerPage]);
+  };
 
-  const uniqueSources = (logs || []).map(log => log.source).filter((value, index, self) => self.indexOf(value) === index);
+  const handleLevelFilterChange = (value: string) => {
+    setLevelFilter(value);
+    setCurrentPage(1);
+  };
 
-  const filteredLogs = (logs || []).filter(log => {
-    const matchesSearch =
-      log.message.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.source.toLowerCase().includes(searchQuery.toLowerCase());
+  const handleSourceFilterChange = (value: string) => {
+    setSourceFilter(value);
+    setCurrentPage(1);
+  };
 
-    const matchesLevel = levelFilter === "all" || log.level === levelFilter;
-    const matchesSource = sourceFilter === "all" || log.source === sourceFilter;
-
-    return matchesSearch && matchesLevel && matchesSource;
-  });
-
-  const totalLogs = filteredLogs.length;
-  const totalPages = Math.ceil(totalLogs / logsPerPage);
-  const paginatedLogs = filteredLogs
-    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-    .slice((currentPage - 1) * logsPerPage, currentPage * logsPerPage);
+  const handleLogsPerPageChange = (value: number) => {
+    setLogsPerPage(value);
+    setCurrentPage(1);
+  };
 
   return (
-    <Card className="p-6">
+    <Card className="border-border/80 p-6 shadow-sm sm:p-8">
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold">Application Logs</h1>
@@ -418,15 +698,15 @@ function GlobalApplicationLogs() {
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
             <Input
               placeholder="Search logs..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={searchInput}
+              onChange={(e) => handleSearchChange(e.target.value)}
               className="pl-9"
             />
           </div>
         </div>
 
         <div className="flex gap-4">
-          <Select value={levelFilter} onValueChange={setLevelFilter}>
+          <Select value={levelFilter} onValueChange={handleLevelFilterChange}>
             <SelectTrigger className="w-[160px]">
               <Filter className="h-4 w-4 mr-2" />
               <SelectValue placeholder="Log level" />
@@ -439,7 +719,7 @@ function GlobalApplicationLogs() {
             </SelectContent>
           </Select>
 
-          <Select value={sourceFilter} onValueChange={setSourceFilter}>
+          <Select value={sourceFilter} onValueChange={handleSourceFilterChange}>
             <SelectTrigger className="w-[200px]">
               <Filter className="h-4 w-4 mr-2" />
               <SelectValue placeholder="Source" />
@@ -463,8 +743,23 @@ function GlobalApplicationLogs() {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {paginatedLogs
-            .map((log) => (
+          {isLoading ? (
+            <TableRow>
+              <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                <div className="inline-flex items-center gap-2">
+                  <Spinner className="h-4 w-4" />
+                  Loading logs...
+                </div>
+              </TableCell>
+            </TableRow>
+          ) : (logs.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                No logs found matching your search.
+              </TableCell>
+            </TableRow>
+          ) : (
+            logs.map((log) => (
               <React.Fragment key={log.id as string}>
                 <TableRow
                   className="cursor-pointer hover:bg-muted/50"
@@ -474,8 +769,8 @@ function GlobalApplicationLogs() {
                     {new Date(log.timestamp as string).toLocaleString("en-AU")}
                   </TableCell>
                   <TableCell>
-                    <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium ${LOG_LEVEL_COLORS[log.level as LogLevel]}`}>
-                      {LOG_LEVEL_ICONS[log.level as LogLevel]}
+                    <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium ${LOG_LEVEL_COLORS[log.level as LogLevel] || ''}`}>
+                      {LOG_LEVEL_ICONS[log.level as LogLevel] || LOG_LEVEL_ICONS.INFO}
                       {log.level}
                     </span>
                   </TableCell>
@@ -494,36 +789,404 @@ function GlobalApplicationLogs() {
                             {JSON.stringify(log.details, null, 2)}
                           </pre>
                         </div>
+                        
+                        {/* Enhanced diagnostic information display */}
+                        {log.details?.metadata && (
+                          <div className="space-y-3">
+                            {/* Error Type Classification */}
+                            {log.details.metadata.errorType && (
+                              <div className="p-3 bg-red-50 border border-red-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-red-800 mb-1">Error Type</h5>
+                                <span className="text-sm text-red-700 bg-red-100 px-2 py-1 rounded">
+                                  {log.details.metadata.errorType}
+                                </span>
+                              </div>
+                            )}
+                            
+                            {/* Attribute Error Details */}
+                            {log.details.metadata.errorType === 'ATTRIBUTE_RECOGNITION_ERROR' && (
+                              <div className="p-3 bg-orange-50 border border-orange-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-orange-800 mb-2">Attribute Error Details</h5>
+                                <div className="space-y-2 text-sm">
+                                  <div>
+                                    <span className="font-medium">Attribute ID:</span>
+                                    <code className="ml-2 bg-orange-100 px-2 py-1 rounded text-orange-800">
+                                      {log.details.metadata.attributeId || 'N/A'}
+                                    </code>
+                                  </div>
+                                  {log.details.metadata.diagnosticInfo && (
+                                    <div>
+                                      <span className="font-medium">Validation:</span>
+                                      <div className="ml-2 space-y-1">
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-xs">Valid Format:</span>
+                                          <span className={`text-xs px-2 py-1 rounded ${
+                                            log.details.metadata.diagnosticInfo.attributeIdFormat 
+                                              ? 'bg-green-100 text-green-800' 
+                                              : 'bg-red-100 text-red-800'
+                                          }`}>
+                                            {log.details.metadata.diagnosticInfo.attributeIdFormat ? 'Yes' : 'No'}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-xs">Has Value:</span>
+                                          <span className={`text-xs px-2 py-1 rounded ${
+                                            log.details.metadata.diagnosticInfo.attributeIdValid 
+                                              ? 'bg-green-100 text-green-800' 
+                                              : 'bg-red-100 text-red-800'
+                                          }`}>
+                                            {log.details.metadata.diagnosticInfo.attributeIdValid ? 'Yes' : 'No'}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            
+                            {/* API Error Details */}
+                            {log.details.metadata.errorType === 'API_ERROR' && (
+                              <div className="p-3 bg-blue-50 border border-blue-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-blue-800 mb-2">API Error Details</h5>
+                                <div className="space-y-2 text-sm">
+                                  {log.details.metadata.apiContext?.statusCode && (
+                                    <div>
+                                      <span className="font-medium">Status Code:</span>
+                                      <span className="ml-2 bg-blue-100 text-blue-800 px-2 py-1 rounded">
+                                        {log.details.metadata.apiContext.statusCode}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.apiContext?.errorDetails && (
+                                    <div>
+                                      <span className="font-medium">Error Details:</span>
+                                      <div className="mt-1 bg-blue-100 p-2 rounded text-blue-800">
+                                        {typeof log.details.metadata.apiContext.errorDetails === 'string' 
+                                          ? log.details.metadata.apiContext.errorDetails
+                                          : JSON.stringify(log.details.metadata.apiContext.errorDetails, null, 2)
+                                        }
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {log.details.metadata.errorType === 'LOGIN_FAILURE' && (
+                              <div className="p-3 bg-rose-50 border border-rose-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-rose-800 mb-2">Login Failure Diagnostics</h5>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
+                                  {log.details.metadata.loginMethod && (
+                                    <div>
+                                      <span className="font-medium">Method:</span>
+                                      <span className="ml-2 bg-rose-100 px-2 py-1 rounded text-rose-800">
+                                        {log.details.metadata.loginMethod}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.loginStage && (
+                                    <div>
+                                      <span className="font-medium">Stage:</span>
+                                      <code className="ml-2 bg-rose-100 px-2 py-1 rounded text-rose-800">
+                                        {log.details.metadata.loginStage}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.httpStatus != null && (
+                                    <div>
+                                      <span className="font-medium">HTTP Status:</span>
+                                      <span className="ml-2 bg-rose-100 px-2 py-1 rounded text-rose-800">
+                                        {log.details.metadata.httpStatus}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.upstreamStatus != null && (
+                                    <div>
+                                      <span className="font-medium">Upstream Status:</span>
+                                      <span className="ml-2 bg-rose-100 px-2 py-1 rounded text-rose-800">
+                                        {log.details.metadata.upstreamStatus}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                                {log.details.metadata.failureReason && (
+                                  <div className="mt-2 text-sm">
+                                    <span className="font-medium">Reason:</span>
+                                    <div className="mt-1 bg-rose-100 p-2 rounded text-rose-800">
+                                      {log.details.metadata.failureReason}
+                                    </div>
+                                  </div>
+                                )}
+                                {log.details.metadata.upstreamError && (
+                                  <div className="mt-2 text-sm">
+                                    <span className="font-medium">Upstream Error:</span>
+                                    <pre className="mt-1 text-xs bg-rose-100 p-2 rounded overflow-x-auto text-rose-800">
+                                      {typeof log.details.metadata.upstreamError === 'string'
+                                        ? log.details.metadata.upstreamError
+                                        : JSON.stringify(log.details.metadata.upstreamError, null, 2)}
+                                    </pre>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Request Context */}
+                            {log.details.metadata.requestContext && (
+                              <div className="p-3 bg-gray-50 border border-gray-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-gray-800 mb-2">Request Context</h5>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
+                                  {log.details.metadata.requestContext.workspaceId && (
+                                    <div>
+                                      <span className="font-medium">Workspace ID:</span>
+                                      <code className="ml-2 bg-gray-100 px-2 py-1 rounded text-gray-800">
+                                        {log.details.metadata.requestContext.workspaceId}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.requestContext.boardId && (
+                                    <div>
+                                      <span className="font-medium">Board ID:</span>
+                                      <code className="ml-2 bg-gray-100 px-2 py-1 rounded text-gray-800">
+                                        {log.details.metadata.requestContext.boardId}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.requestContext.method && (
+                                    <div>
+                                      <span className="font-medium">Method:</span>
+                                      <span className="ml-2 bg-gray-100 px-2 py-1 rounded text-gray-800">
+                                        {log.details.metadata.requestContext.method}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.requestContext.url && (
+                                    <div>
+                                      <span className="font-medium">URL:</span>
+                                      <code className="ml-2 bg-gray-100 px-2 py-1 rounded text-gray-800 text-xs">
+                                        {log.details.metadata.requestContext.url}
+                                      </code>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            
+                            {/* Operation Context */}
+                            {log.details.metadata.requestId && (
+                              <div className="p-3 bg-purple-50 border border-purple-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-purple-800 mb-2">Operation Context</h5>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
+                                  <div>
+                                    <span className="font-medium">Request ID:</span>
+                                    <code className="ml-2 bg-purple-100 px-2 py-1 rounded text-purple-800">
+                                      {log.details.metadata.requestId}
+                                    </code>
+                                  </div>
+                                  {log.details.metadata.operation && (
+                                    <div>
+                                      <span className="font-medium">Operation:</span>
+                                      <span className="ml-2 bg-purple-100 px-2 py-1 rounded text-purple-800">
+                                        {log.details.metadata.operation}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.operationType && (
+                                    <div>
+                                      <span className="font-medium">Operation Type:</span>
+                                      <span className="ml-2 bg-purple-100 px-2 py-1 rounded text-purple-800">
+                                        {log.details.metadata.operationType}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.success !== undefined && (
+                                    <div>
+                                      <span className="font-medium">Success:</span>
+                                      <span className={`ml-2 px-2 py-1 rounded ${
+                                        log.details.metadata.success 
+                                          ? 'bg-green-100 text-green-800' 
+                                          : 'bg-red-100 text-red-800'
+                                      }`}>
+                                        {log.details.metadata.success ? 'Yes' : 'No'}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            
+                            {/* Board and View Details */}
+                            {(log.details.metadata.boardId || log.details.metadata.viewId || log.details.metadata.itemId) && (
+                              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-indigo-800 mb-2">Board & View Details</h5>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
+                                  {log.details.metadata.boardId && (
+                                    <div>
+                                      <span className="font-medium">Board ID:</span>
+                                      <code className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.boardId}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.boardName && (
+                                    <div>
+                                      <span className="font-medium">Board Name:</span>
+                                      <span className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.boardName}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.viewId && (
+                                    <div>
+                                      <span className="font-medium">View ID:</span>
+                                      <code className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.viewId}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.viewName && (
+                                    <div>
+                                      <span className="font-medium">View Name:</span>
+                                      <span className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.viewName}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.viewType && (
+                                    <div>
+                                      <span className="font-medium">View Type:</span>
+                                      <span className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.viewType}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.folderId && (
+                                    <div>
+                                      <span className="font-medium">Folder ID:</span>
+                                      <code className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.folderId}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.itemId && (
+                                    <div>
+                                      <span className="font-medium">Item ID:</span>
+                                      <code className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.itemId}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.itemName && (
+                                    <div>
+                                      <span className="font-medium">Item Name:</span>
+                                      <span className="ml-2 bg-indigo-100 px-2 py-1 rounded text-indigo-800">
+                                        {log.details.metadata.itemName}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            
+                            {/* Upload Details */}
+                            {log.details.metadata.uploadDetails && (
+                              <div className="p-3 bg-teal-50 border border-teal-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-teal-800 mb-2">Upload Details</h5>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
+                                  {log.details.metadata.uploadDetails.uploadId && (
+                                    <div>
+                                      <span className="font-medium">Upload ID:</span>
+                                      <code className="ml-2 bg-teal-100 px-2 py-1 rounded text-teal-800">
+                                        {log.details.metadata.uploadDetails.uploadId}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.uploadDetails.fileName && (
+                                    <div>
+                                      <span className="font-medium">File Name:</span>
+                                      <span className="ml-2 bg-teal-100 px-2 py-1 rounded text-teal-800">
+                                        {log.details.metadata.uploadDetails.fileName}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.uploadDetails.fileSize && (
+                                    <div>
+                                      <span className="font-medium">File Size:</span>
+                                      <span className="ml-2 bg-teal-100 px-2 py-1 rounded text-teal-800">
+                                        {log.details.metadata.uploadDetails.fileSize} bytes
+                                      </span>
+                                    </div>
+                                  )}
+                                  {log.details.metadata.uploadDetails.mimeType && (
+                                    <div>
+                                      <span className="font-medium">MIME Type:</span>
+                                      <span className="ml-2 bg-teal-100 px-2 py-1 rounded text-teal-800">
+                                        {log.details.metadata.uploadDetails.mimeType}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            
+                            {/* Item Values */}
+                            {log.details.metadata.itemValues && log.details.metadata.itemValues.length > 0 && (
+                              <div className="p-3 bg-amber-50 border border-amber-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-amber-800 mb-2">Item Values</h5>
+                                <div className="space-y-2">
+                                  {log.details.metadata.itemValues.map((itemValue: ItemValue, index: number) => (
+                                    <div key={index} className="bg-amber-100 p-2 rounded text-sm">
+                                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                        <div>
+                                          <span className="font-medium">Attribute ID:</span>
+                                          <code className="ml-2 bg-amber-200 px-1 py-0.5 rounded text-xs">
+                                            {itemValue.attributeId}
+                                          </code>
+                                        </div>
+                                        <div>
+                                          <span className="font-medium">Name:</span>
+                                          <span className="ml-2">{itemValue.attributeName}</span>
+                                        </div>
+                                        <div>
+                                          <span className="font-medium">Type:</span>
+                                          <span className="ml-2">{itemValue.attributeType}</span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            
+                            {/* Stack Trace */}
+                            {log.details.metadata.stackTrace && (
+                              <div className="p-3 bg-yellow-50 border border-yellow-200 rounded-md">
+                                <h5 className="text-sm font-semibold text-yellow-800 mb-2">Stack Trace</h5>
+                                <pre className="text-xs bg-yellow-100 p-2 rounded overflow-x-auto text-yellow-800">
+                                  {log.details.metadata.stackTrace}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
                 )}
               </React.Fragment>
-            ))}
+            ))
+          ))}
         </TableBody>
       </Table>
-
-      {isLoading ?
-        <div className="text-center py-8 text-muted-foreground">
-          Loading logs...
-          <span className="ml-2"><Spinner /></span>
-        </div>
-        :
-        paginatedLogs.length === 0 && (
-          <div className="text-center py-8 text-muted-foreground">
-            No logs found matching your search.
-          </div>
-        )}
-
       <div className="flex flex-col md:flex-row items-center justify-between gap-4 mt-6">
         <div className="flex items-center gap-2">
           <span>Rows per page:</span>
           <select
             className="border rounded px-2 py-1 text-sm"
             value={logsPerPage}
-            onChange={e => setLogsPerPage(Number(e.target.value))}
+            onChange={e => handleLogsPerPageChange(Number(e.target.value))}
           >
-            {[5, 10, 20, 50, 100].map(size => (
+            {[20, 50, 100].map(size => (
               <option key={size} value={size}>{size}</option>
             ))}
           </select>
@@ -567,26 +1230,123 @@ function GlobalApplicationLogs() {
   );
 }
 
+
 export default function Dashboard() {
   const { user } = useAppContext();
   const router = useRouter();
+  const [exportingPortalUsers, setExportingPortalUsers] = useState(false);
+
   useEffect(() => {
     if (user.role !== "isoplus_user" && user.role !== "owner" && user.role !== "support_admin") {
       router.replace("/access-denied");
     }
+  }, [user.role, router]);
+
+  const firstName = user.name?.trim().split(/\s+/)[0];
+
+  const handleExportPortalUsersCsv = useCallback(async () => {
+    const apiBase = process.env.NEXT_PUBLIC_BACKEND_URL?.replace(/\/$/, "");
+    if (!apiBase) {
+      showErrorToast("Missing NEXT_PUBLIC_BACKEND_URL. Set the API base URL in the Frontend environment.");
+      return;
+    }
+    setExportingPortalUsers(true);
+    try {
+      const res = await axios.get(`${apiBase}/api/auth/users/export-csv`, {
+        withCredentials: true,
+        responseType: "blob",
+      });
+      const raw =
+        res.data instanceof Blob
+          ? res.data
+          : new Blob([res.data], { type: "text/csv;charset=utf-8" });
+      const text = await raw.text();
+      const trimmed = text.replace(/^﻿/, "").trimStart();
+      if (trimmed.startsWith("{")) {
+        try {
+          const j = JSON.parse(text.replace(/^﻿/, "")) as { message?: string };
+          if (j?.message) {
+            showErrorToast(j.message);
+            return;
+          }
+        } catch {
+        }
+      }
+      const outBlob = new Blob([text], { type: "text/csv;charset=utf-8" });
+      const cd =
+        (res.headers["content-disposition"] as string | undefined) ??
+        (res.headers["Content-Disposition"] as string | undefined);
+      const filename = filenameFromContentDisposition(cd);
+      const url = window.URL.createObjectURL(outBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      window.URL.revokeObjectURL(url);
+      showSuccessToast("Users exported successfully.");
+    } catch (err: unknown) {
+      const msg = await messageFromUserExportAxiosError(err);
+      showErrorToast(msg);
+    } finally {
+      setExportingPortalUsers(false);
+    }
   }, []);
 
   return (
-    <div className="min-h-screen bg-background relative">
+    <div className="relative min-h-screen bg-background">
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-primary/[0.06] to-transparent"
+        aria-hidden
+      />
       <Header />
-      <div className="container mx-auto py-8 space-y-8">
+      <div className="relative container mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+              {firstName ? `Welcome back, ${firstName}` : "Welcome"}
+            </h1>
+            <p className="text-sm text-muted-foreground sm:text-base">
+              Choose a workspace, or use Application logs if you are an Owner or Support admin.
+            </p>
+          </div>
+          {user.id &&
+            (user.role === "support_admin" || user.role === "owner") && (
+            <Button
+              type="button"
+              variant="outline"
+              className="gap-2 shrink-0 self-start"
+              onClick={handleExportPortalUsersCsv}
+              disabled={exportingPortalUsers}
+            >
+              <Download className="h-4 w-4" />
+              {exportingPortalUsers ? "Exporting…" : "Export all users (CSV)"}
+            </Button>
+          )}
+        </div>
+
         <Tabs defaultValue="workspaces" className="space-y-6">
-          <TabsList className="grid w-full grid-cols-2">
-            <TabsTrigger value="workspaces">Workspaces</TabsTrigger>
+          <TabsList
+            className={`grid h-auto w-full gap-1 rounded-xl border border-border/60 bg-muted/40 p-1.5 shadow-sm ${
+              user.role === "support_admin" || user.role === "owner"
+                ? "grid-cols-1 sm:grid-cols-2"
+                : "grid-cols-1"
+            }`}
+          >
+            <TabsTrigger
+              value="workspaces"
+              className="rounded-lg py-2.5 data-[state=active]:bg-background data-[state=active]:shadow-sm"
+            >
+              Workspaces
+            </TabsTrigger>
             {(user.role === "support_admin" || user.role === "owner") && (
-              <TabsTrigger value="logs" className="gap-2">
-                <Terminal className="h-4 w-4" />
-                Application Logs
+              <TabsTrigger
+                value="logs"
+                className="gap-2 rounded-lg py-2.5 text-left leading-tight data-[state=active]:bg-background data-[state=active]:shadow-sm sm:text-center"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Terminal className="h-4 w-4 shrink-0" />
+                  <span>Application logs</span>
+                </span>
               </TabsTrigger>
             )}
           </TabsList>
@@ -594,7 +1354,6 @@ export default function Dashboard() {
           <TabsContent value="workspaces">
             <WorkspacesList />
           </TabsContent>
-
           {(user.role === "support_admin" || user.role === "owner") && (
             <TabsContent value="logs">
               <GlobalApplicationLogs />

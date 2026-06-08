@@ -79,7 +79,7 @@ export default function PDFOutputPage() {
         const fetchPDFOutputHistory = async () => {
             try {
                 const response = await axios.get(
-                    `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/pdf`,
+                    `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/pdf-links`,
                     {
                         params: { workspaceId: id },
                         signal: abortController.signal
@@ -106,8 +106,8 @@ export default function PDFOutputPage() {
                     }));
                     setAllPdfOutputs(result);
                 }
-            } catch (error) {
-                if (!axios.isCancel(error)) {
+            } catch (error: any) {
+                if (error.name != "CanceledError" && error.name != "AbortError") {
                     console.error("Error fetching PDF outputs:", error);
                 }
             }
@@ -131,7 +131,7 @@ export default function PDFOutputPage() {
 
         try {
             const response = await axios.post(
-                `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/pdf/`,
+                `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/pdf-links`,
                 { workspaceId: id },
                 {
                     responseType: 'arraybuffer',
@@ -150,8 +150,8 @@ export default function PDFOutputPage() {
                 document.body.removeChild(link);
                 window.URL.revokeObjectURL(url);
             }
-        } catch (error) {
-            if (!axios.isCancel(error)) {
+        } catch (error: any) {
+            if (error.name != "CanceledError" && error.name != "AbortError") {
                 console.error('Error generating PDF:', error);
             }
         }
@@ -269,7 +269,7 @@ export default function PDFOutputPage() {
                                             onClick={() => router.push(`/workspace/${id}/pdf-output/${output.id}`)}
                                         >
                                             <TableCell>{output.type}</TableCell>
-                                            <TableCell>{new Date(output.createdAt).toLocaleString()}</TableCell>
+                                            <TableCell>{new Date(output.createdAt).toLocaleString('en-AU')}</TableCell>
                                             <TableCell>{output.createdBy}</TableCell>
                                             <TableCell>
                                                 {output.signed ? (

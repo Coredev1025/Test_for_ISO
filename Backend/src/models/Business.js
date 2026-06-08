@@ -46,14 +46,45 @@ const businessSchema = new mongoose.Schema({
   acn: {
     type: String
   },
+  companyRegistrationId: {
+    type: String
+  },
   xeroIntegrated: {
     type: Boolean,
     default: false
   },
+  xeroAuthStatus: {
+    type: String,
+    enum: ['ok', 'needs_reconnect'],
+    default: 'ok'
+  },
+  xeroConnectionLogs: [
+    {
+      createdAt: { type: Date, default: Date.now },
+      outcome: { type: String, enum: ['success', 'failure'] },
+      level: { type: String, enum: ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL'] },
+      message: { type: String }
+    }
+  ],
   xeroTokens: {
     accessToken: String,
     refreshToken: String,
-    expiresAt: Number
+    expiresAt: Number,
+    refreshTokenExpiresAt: Number
+  },
+  xeroTenantId: {
+    type: String,
+    default: null
+  },
+  xeroOrganization: {
+    name: String,
+    legalName: String,
+    shortCode: String,
+    organisationId: String,
+    baseCurrency: String,
+    countryCode: String,
+    isDemoCompany: Boolean,
+    organisationStatus: String
   },
   bankDetails: {
     accountName: {
@@ -73,6 +104,23 @@ const businessSchema = new mongoose.Schema({
     },
     accountsPayableTerms: {
       type: String
+    }
+  },
+  xeroLineItemMapping: {
+    quote: {
+      accountCode: { type: String },
+      taxType: { type: String },
+      taxFreeType: { type: String }
+    },
+    purchaseOrder: {
+      accountCode: { type: String },
+      taxType: { type: String },
+      taxFreeType: { type: String }
+    },
+    invoice: {
+      accountCode: { type: String },
+      taxType: { type: String },
+      taxFreeType: { type: String }
     }
   },
   documentNumbering: {

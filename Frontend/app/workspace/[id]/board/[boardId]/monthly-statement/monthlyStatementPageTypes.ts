@@ -1,0 +1,138 @@
+export interface ServiceRecord {
+  id: string;
+  participant: string;
+  participantName?: string;
+  scheduledStart: string | null;
+  scheduledServiceDate?: string | null;
+  scheduledShiftStart?: string | null;
+  scheduledShiftStartDateTime?: string | null;
+  actualStart: string | null;
+  actualEnd: string | null;
+  actualShiftEndDateTime?: string | null;
+  serviceDeliveryDate?: string | null;
+  worker: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+  govSubsidy: number;
+  participantContribution: number;
+  notes: string;
+  taskName?: string;
+  transactionStatus?: string;
+  fundingSource?: string;
+  service?: string;
+  serviceCategory?: string;
+  serviceProvider?: string;
+  deliveredBy?: string;
+  loanedByOrganisationName?: string;
+  committedAtHmForDelivery?: number;
+  allocatedTime?: number;
+}
+
+export interface BudgetRecord {
+  id: string;
+  categoryCode: string;
+  folderName?: string;
+  participantName?: string;
+  participantProfileId?: string | null;
+  month?: string | null;
+  year?: string | null;
+  quarter?: string | null;
+  fundingStartDate?: string | null;
+  fundingEndDate?: string | null;
+  totalAvailableBudget: number;
+  availableFundStart?: number;
+  quarterlyAdjustment?: number;
+  primarySupplementAmount?: number;
+  carryoverFunding?: number;
+  unspentReturned?: number;
+  commonwealthUnspent?: number;
+  providerUnspent?: number;
+  participantUnspent?: number;
+  previousMonthSpending?: number;
+  deliveredAmount: number;
+  deliveredAmountRaw?: number;
+  adjustmentAmount: number;
+  remainingBalance: number;
+  remainingBalanceEndOfMonth?: number;
+  remainingBalanceAllocationPeriod?: number;
+  fundClassification?: string | null;
+  fundAmount?: number;
+  fund?: string;
+  committedFunds?: number;
+  primarySupplementLabel?: string;
+  fundingStreamId?: string | null;
+  hscmDate?: string | null;
+  hscmTransactionType?: string;
+  hscmReceivedAmount?: number;
+  hscmAllocatedTime?: number;
+  hscmAllocatedAmount?: number;
+  hscmCurrentBalance?: number;
+  rawData?: Record<string, unknown>;
+}
+
+export interface BudgetCategory {
+  name: string;
+  code: string;
+  availableFunds: number;
+  remainingBudget: number;
+  remainingBalanceAllocationPeriod?: number;
+  remainingBalanceEndOfMonth?: number;
+  services?: ServiceRecord[];
+  fundingEndDate?: string | null;
+  committedFunds?: number;
+  quarterStartMonth?: string;
+  quarterEndMonth?: string;
+  serviceDeliveredAmount?: number;
+  serviceDeliveredAmountRaw?: number;
+  govSubsidyAmount?: number;
+  participantContributionAmount?: number;
+  adjustmentAmount?: number;
+  serviceCount?: number;
+  availableBalanceRangeLabel?: string;
+  expenditurePeriodLabel?: string;
+  availableFundStart?: number;
+  quarterlyAdjustment?: number;
+  primarySupplementAmount?: number;
+  carryoverFunding?: number;
+  unspentReturned?: number;
+  commonwealthUnspent?: number;
+  providerUnspent?: number;
+  participantUnspent?: number;
+  previousMonthSpending?: number;
+  fundAmount?: number;
+  shouldDisplay?: boolean;
+  deliveredAmount?: number;
+  totalAvailableBudget?: number;
+  hscmTotalAllocatedTime?: number;
+  hscmTotalReceivedAmount?: number;
+  hscmTotalAllocatedAmount?: number;
+  hscmItemCount?: number;
+}
+
+export interface MonthlyStatementData {
+  participant: string;
+  participantProfile: string;
+  month: string;
+  year: string;
+  monthNumber: string;
+  services: ServiceRecord[];
+  budgetCategories: BudgetCategory[];
+  budgetItems?: BudgetRecord[];
+  serviceItems?: ServiceRecord[];
+  summary: {
+    totalServices: number;
+    totalHours: number;
+    totalAmount: number;
+    govSubsidy: number;
+    participantContribution: number;
+  };
+  participantAddress?: string;
+  participantSuburb?: string;
+  participantState?: string;
+  participantPostcode?: string;
+  myAgedCareIdNumber?: string;
+  providerId?: string;
+  fundingSources: string[];
+}

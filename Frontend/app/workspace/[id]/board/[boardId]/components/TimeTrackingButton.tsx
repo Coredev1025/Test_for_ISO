@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { Clock, MapPin, AlertTriangle } from "lucide-react";
+import { Clock, MapPin, AlertTriangle, Loader2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { Card } from "@/components/ui/card";
 import { getDistance } from 'geolib';
+import axios from "@/app/utils/axiosConfig";
 
 interface Task {
   id: string;
@@ -33,173 +34,198 @@ interface Task {
   };
 }
 
-// Mock tasks - in a real app, these would come from your backend
-const MOCK_TASKS: Task[] = [
-  {
-    id: "task-1",
-    name: "Site Inspection - CBD Office",
-    location: {
-      latitude: -33.8688,
-      longitude: 151.2093,
-      address: "123 Pitt St, Sydney NSW 2000"
-    }
-  },
-  {
-    id: "task-2",
-    name: "Equipment Installation - North Shore",
-    location: {
-      latitude: -33.8402,
-      longitude: 151.2091,
-      address: "45 Miller St, North Sydney NSW 2060"
-    }
-  }
-];
-
-const PROXIMITY_THRESHOLD = 50; // 50 meters radius
+const PROXIMITY_THRESHOLD = 50;
 
 interface TimeTrackingButtonProps {
   workspaceId: string;
   boardId: string;
-  setTimeTrackingEnabled: any
+  setTimeTrackingEnabled: any;
+  onSessionChange?: () => void;
 }
 
-export function TimeTrackingButton({ workspaceId, boardId, setTimeTrackingEnabled }: TimeTrackingButtonProps) {
+export function TimeTrackingButton({ workspaceId, boardId, setTimeTrackingEnabled, onSessionChange }: TimeTrackingButtonProps) {
+  const [tasks, setTasks] = useState<Task[]>([]);
   const [isTracking, setIsTracking] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [showTaskDialog, setShowTaskDialog] = useState(false);
-  const [showLocationPrompt, setShowLocationPrompt] = useState(false);
   const [showProximityWarning, setShowProximityWarning] = useState(false);
-  const [showComplianceWarning, setShowComplianceWarning] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
-  const [startLocation, setStartLocation] = useState<GeolocationPosition | null>(null);
-  const [endLocation, setEndLocation] = useState<GeolocationPosition | null>(null);
   const [startTime, setStartTime] = useState<Date | null>(null);
+  const [endTime, setEndTime] = useState<Date | null>(null);
   const [currentTime, setCurrentTime] = useState<Date>(new Date());
+  const [isStarting, setIsStarting] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const pendingPositionRef = useRef<GeolocationPosition | null>(null);
 
   useEffect(() => {
-    let isSubscribed = true;
-    let timer: NodeJS.Timeout;
-
-    if (isTracking) {
-      timer = setInterval(() => {
-        if (isSubscribed) {
-          setCurrentTime(new Date());
-        }
-      }, 1000);
-    }
-
-    return () => {
-      isSubscribed = false;
-      if (timer) {
-        clearInterval(timer);
-      }
-    };
+    if (!isTracking) return;
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
   }, [isTracking]);
 
   useEffect(() => {
-    let isSubscribed = true;
+    let cancelled = false;
+    axios
+      .get(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/timetracks/tasks`, { params: { workspaceId, boardId } })
+      .then(res => { if (!cancelled) setTasks(res.data.tasks || []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [workspaceId, boardId]);
 
-    const loadTrackingData = () => {
-      const storedTracking = localStorage.getItem(`timeTracking_${workspaceId}_${boardId}`);
-      if (storedTracking && isSubscribed) {
-        const trackingData = JSON.parse(storedTracking);
-        setIsTracking(true);
-        setSelectedTask(trackingData.task);
-        setStartTime(new Date(trackingData.startTime));
-        setTimeTrackingEnabled(true);
-      }
-    };
-
-    loadTrackingData();
-
-    return () => {
-      isSubscribed = false;
-    };
-  }, [workspaceId, boardId, setTimeTrackingEnabled]);
+  useEffect(() => {
+    let cancelled = false;
+    axios
+      .get(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/timetracks/status`, { params: { workspaceId, boardId } })
+      .then(res => {
+        if (cancelled) return;
+        const active = res.data.active;
+        if (active) {
+          const task = tasks.find(t => t.id === active.itemId) || { id: active.itemId, name: active.taskName };
+          setIsTracking(true);
+          setSelectedTask(task);
+          setStartTime(new Date(active.startTime));
+          setTimeTrackingEnabled(true);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [workspaceId, boardId, tasks.length]);
 
   const formatDuration = (start: Date, end: Date) => {
     const diff = Math.floor((end.getTime() - start.getTime()) / 1000);
-    const hours = Math.floor(diff / 3600);
-    const minutes = Math.floor((diff % 3600) / 60);
-    const seconds = diff % 60;
-    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+    const h = Math.floor(diff / 3600);
+    const m = Math.floor((diff % 3600) / 60);
+    const s = diff % 60;
+    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
-  const requestLocation = async () => {
-    if (!navigator.geolocation) {
-      setShowComplianceWarning(true);
-      return null;
-    }
-
-    try {
-      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject);
-      });
-      return position;
-    } catch (error) {
-      setShowLocationPrompt(true);
-      return null;
-    }
+  /**
+   * Approximate location for optional on-site proximity checks. Call only after the user has seen the
+   * disclosure in the task dialog (see AlertDialogDescription). Browser permission can be denied; we
+   * resolve null and continue without coordinates.
+   */
+  const tryGetLocation = (): Promise<GeolocationPosition | null> => {
+    if (!navigator.geolocation) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition( // NOSONAR typescript:S5604 -- User disclosure in task dialog; approximate location only; browser may deny
+        (pos) => resolve(pos),
+        () => resolve(null),
+        {
+          enableHighAccuracy: false,
+          timeout: 8000,
+          maximumAge: 30000,
+        },
+      );
+    });
   };
 
   const checkTaskProximity = (position: GeolocationPosition, task: Task) => {
     if (!task.location) return true;
-
     const distance = getDistance(
       { latitude: position.coords.latitude, longitude: position.coords.longitude },
       { latitude: task.location.latitude, longitude: task.location.longitude }
     );
-
     return distance <= PROXIMITY_THRESHOLD;
   };
 
+  const buildDeviceLocationBody = (gps: GeolocationPosition | null) => {
+    if (!gps) return null;
+    return { lat: gps.coords.latitude, lng: gps.coords.longitude, address: null as string | null };
+  };
+
+  const callStartApi = async (task: Task, gps: GeolocationPosition | null) => {
+    const body: Record<string, unknown> = { workspaceId, boardId, itemId: task.id };
+    const loc = buildDeviceLocationBody(gps);
+    if (loc) body.location = loc;
+    const res = await axios.post(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/timetracks/start`, body);
+    return res.data;
+  };
+
   const handleStartTracking = async () => {
-    const position = await requestLocation();
-    if (!position) return;
+    if (!selectedTask || isStarting) return;
+    setIsStarting(true);
+    setStartError(null);
 
-    if (selectedTask?.location && !checkTaskProximity(position, selectedTask)) {
-      setShowProximityWarning(true);
-      return;
+    try {
+      const position = selectedTask.location ? await tryGetLocation() : null;
+
+      if (position && selectedTask.location && !checkTaskProximity(position, selectedTask)) {
+        pendingPositionRef.current = position;
+        setIsStarting(false);
+        setShowTaskDialog(false);
+        setShowProximityWarning(true);
+        return;
+      }
+
+      const data = await callStartApi(selectedTask, position);
+      setStartTime(new Date(data.startTime));
+      setIsTracking(true);
+      setTimeTrackingEnabled(true);
+      setShowTaskDialog(false);
+      onSessionChange?.();
+    } catch (err: any) {
+      if (err?.response?.status === 409 && err.response.data?.activeItemId) {
+        const activeItemId = err.response.data.activeItemId;
+        const activeTask = tasks.find(t => t.id === activeItemId) || { id: activeItemId, name: activeItemId };
+        setSelectedTask(activeTask);
+        setIsTracking(true);
+        setTimeTrackingEnabled(true);
+        setShowTaskDialog(false);
+        onSessionChange?.();
+      } else {
+        const msg = err?.response?.data?.message || err?.message || 'Failed to start tracking';
+        setStartError(msg);
+      }
+    } finally {
+      setIsStarting(false);
     }
+  };
 
-    const startTimeStamp = new Date();
-    setStartLocation(position);
-    setStartTime(startTimeStamp);
-    setIsTracking(true);
-    setTimeTrackingEnabled(true);
-    setShowTaskDialog(false);
-
-    // Store tracking data in localStorage
-    localStorage.setItem(`timeTracking_${workspaceId}_${boardId}`, JSON.stringify({
-      isTracking: true,
-      task: selectedTask,
-      startTime: startTimeStamp.toISOString(),
-    }));
+  const handleProximityOverride = async () => {
+    if (!selectedTask || isStarting) return;
+    setIsStarting(true);
+    setStartError(null);
+    try {
+      const data = await callStartApi(selectedTask, pendingPositionRef.current);
+      setStartTime(new Date(data.startTime));
+      setIsTracking(true);
+      setTimeTrackingEnabled(true);
+      setShowProximityWarning(false);
+      onSessionChange?.();
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || 'Failed to start tracking';
+      setStartError(msg);
+      setShowProximityWarning(false);
+    } finally {
+      setIsStarting(false);
+    }
   };
 
   const handleStopTracking = async () => {
-    const position = await requestLocation();
-    if (position) {
-      setEndLocation(position);
+    if (!selectedTask || isStopping) return;
+    setIsStopping(true);
+    try {
+      const gps = selectedTask.location ? await tryGetLocation() : null;
+      const body: Record<string, unknown> = { workspaceId, boardId, itemId: selectedTask.id };
+      const loc = buildDeviceLocationBody(gps);
+      if (loc) body.location = loc;
+      await axios.post(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/timetracks/stop`, body);
+      setEndTime(new Date());
+      setIsTracking(false);
+      setTimeTrackingEnabled(false);
+      setShowSummary(true);
+      onSessionChange?.();
+    } catch (err: any) {
+      console.error('Failed to stop time tracking', err);
+    } finally {
+      setIsStopping(false);
     }
-
-    const endTimeStamp = new Date();
-    setIsTracking(false);
-    setTimeTrackingEnabled(false);
-    setShowSummary(true);
-
-    // Store end time and clear tracking status
-    const trackingKey = `timeTracking_${workspaceId}_${boardId}`;
-    const trackingData = JSON.parse(localStorage.getItem(trackingKey) || '{}');
-    localStorage.setItem(`timeTracking_${workspaceId}_${boardId}_history`, JSON.stringify({
-      ...trackingData,
-      endTime: endTimeStamp.toISOString(),
-    }));
-    localStorage.removeItem(trackingKey);
   };
 
   const handleClockInClick = () => {
     setSelectedTask(null);
+    setStartError(null);
     setShowTaskDialog(true);
   };
 
@@ -226,33 +252,47 @@ export function TimeTrackingButton({ workspaceId, boardId, setTimeTrackingEnable
             </p>
             <Button
               variant="destructive"
+              disabled={isStopping}
               onClick={handleStopTracking}
             >
-              Clock Out
+              {isStopping ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />Clocking Out…</> : 'Clock Out'}
             </Button>
           </div>
         </Card>
       )}
 
       {/* Task Selection Dialog */}
-      <AlertDialog open={showTaskDialog} onOpenChange={setShowTaskDialog}>
+      <AlertDialog open={showTaskDialog} onOpenChange={(open) => { if (!isStarting) setShowTaskDialog(open); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Select Task</AlertDialogTitle>
-            <AlertDialogDescription>
-              Choose a task to start tracking time. Location tracking will be required.
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p>Choose a task to start tracking time.</p>
+                {selectedTask?.location ? (
+                  <p>
+                    This task is pinned to a place on the map. When you start or stop tracking, we
+                    may ask your browser for an approximate location (not high-accuracy GPS) only to
+                    check you are within about {PROXIMITY_THRESHOLD} metres of that site. You can
+                    refuse the prompt; tracking can continue without that check.
+                  </p>
+                ) : null}
+              </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="py-4">
             <Select
               value={selectedTask?.id || ""}
-              onValueChange={(value) => setSelectedTask(MOCK_TASKS.find(task => task.id === value) || null)}
+              onValueChange={(value) => {
+                setSelectedTask(tasks.find(task => task.id === value) || null);
+                setStartError(null);
+              }}
             >
               <SelectTrigger>
-                <SelectValue placeholder="Select a task" />
+                <SelectValue placeholder={tasks.length === 0 ? "No tasks available" : "Select a task"} />
               </SelectTrigger>
               <SelectContent>
-                {MOCK_TASKS.map(task => (
+                {tasks.map(task => (
                   <SelectItem key={task.id} value={task.id}>
                     {task.name}
                   </SelectItem>
@@ -260,48 +300,35 @@ export function TimeTrackingButton({ workspaceId, boardId, setTimeTrackingEnable
               </SelectContent>
             </Select>
             {selectedTask?.location && (
-              <div className="mt-4 p-3 bg-muted rounded-lg flex items-start gap-2">
-                <MapPin className="h-4 w-4 mt-1" />
+              <div className="mt-3 p-3 bg-muted rounded-lg flex items-start gap-2">
+                <MapPin className="h-4 w-4 mt-0.5 shrink-0" />
                 <div className="text-sm">
                   <p className="font-medium">Task Location</p>
                   <p className="text-muted-foreground">{selectedTask.location.address}</p>
                 </div>
               </div>
             )}
+            {startError && (
+              <p className="mt-3 text-sm text-destructive flex items-center gap-1">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {startError}
+              </p>
+            )}
           </div>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleStartTracking} disabled={!selectedTask}>
-              Start Tracking
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* Location Permission Dialog */}
-      <AlertDialog open={showLocationPrompt} onOpenChange={setShowLocationPrompt}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <MapPin className="h-5 w-5" />
-              Location Access Required
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              This application requires access to your location for time tracking purposes.
-              Please enable location access in your browser settings to continue.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setShowTaskDialog(false)}>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => requestLocation()}>
-              Try Again
-            </AlertDialogAction>
+            <AlertDialogCancel disabled={isStarting}>Cancel</AlertDialogCancel>
+            <Button
+              disabled={!selectedTask || isStarting}
+              onClick={handleStartTracking}
+            >
+              {isStarting ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />Starting…</> : 'Start Tracking'}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
       {/* Proximity Warning Dialog */}
-      <AlertDialog open={showProximityWarning} onOpenChange={setShowProximityWarning}>
+      <AlertDialog open={showProximityWarning} onOpenChange={(open) => { if (!isStarting) setShowProximityWarning(open); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
@@ -309,42 +336,20 @@ export function TimeTrackingButton({ workspaceId, boardId, setTimeTrackingEnable
               Not at Task Location
             </AlertDialogTitle>
             <AlertDialogDescription>
-              You appear to be more than 50 meters away from the task location.
-              Are you sure you want to start tracking time?
+              You appear to be more than {PROXIMITY_THRESHOLD} metres away from the task location.
+              Do you want to start tracking anyway?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setShowTaskDialog(false)}>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => {
-              setShowProximityWarning(false);
-              setStartTime(new Date());
-              setIsTracking(true);
-              setTimeTrackingEnabled(true);
-            }}>
-              Continue Anyway
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* Compliance Warning Dialog */}
-      <AlertDialog open={showComplianceWarning} onOpenChange={setShowComplianceWarning}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
-              Location Services Required
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Your browser does not support or has disabled location services.
-              Location tracking is required by company policy for time tracking.
-              Please enable location services to continue.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={() => setShowComplianceWarning(false)}>
-              Understood
-            </AlertDialogAction>
+            <AlertDialogCancel disabled={isStarting} onClick={() => setShowProximityWarning(false)}>
+              Cancel
+            </AlertDialogCancel>
+            <Button
+              disabled={isStarting}
+              onClick={handleProximityOverride}
+            >
+              {isStarting ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />Starting…</> : 'Continue Anyway'}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -357,50 +362,26 @@ export function TimeTrackingButton({ workspaceId, boardId, setTimeTrackingEnable
           </AlertDialogHeader>
           <div className="py-4 space-y-4">
             <div>
-              <h4 className="text-sm font-medium mb-2">Task</h4>
+              <h4 className="text-sm font-medium mb-1">Task</h4>
               <p>{selectedTask?.name}</p>
             </div>
-
             <div>
-              <h4 className="text-sm font-medium mb-2">Duration</h4>
+              <h4 className="text-sm font-medium mb-1">Duration</h4>
               <p className="text-xl font-mono">
-                {startTime && formatDuration(startTime, new Date())}
+                {startTime && endTime && formatDuration(startTime, endTime)}
               </p>
               <div className="mt-2 text-sm text-muted-foreground">
-                <p>Started: {startTime?.toLocaleString()}</p>
-                <p>Ended: {new Date().toLocaleString()}</p>
+                <p>Started: {startTime?.toLocaleString('en-AU')}</p>
+                <p>Ended: {endTime?.toLocaleString('en-AU')}</p>
               </div>
             </div>
-
-            {startLocation && (
-              <div>
-                <h4 className="text-sm font-medium mb-2">Clock In Location</h4>
-                <p className="text-sm">
-                  Latitude: {startLocation.coords.latitude.toFixed(6)}
-                  <br />
-                  Longitude: {startLocation.coords.longitude.toFixed(6)}
-                </p>
-              </div>
-            )}
-
-            {endLocation && (
-              <div>
-                <h4 className="text-sm font-medium mb-2">Clock Out Location</h4>
-                <p className="text-sm">
-                  Latitude: {endLocation.coords.latitude.toFixed(6)}
-                  <br />
-                  Longitude: {endLocation.coords.longitude.toFixed(6)}
-                </p>
-              </div>
-            )}
           </div>
           <AlertDialogFooter>
             <AlertDialogAction onClick={() => {
               setShowSummary(false);
               setSelectedTask(null);
               setStartTime(null);
-              setStartLocation(null);
-              setEndLocation(null);
+              setEndTime(null);
             }}>
               Close
             </AlertDialogAction>

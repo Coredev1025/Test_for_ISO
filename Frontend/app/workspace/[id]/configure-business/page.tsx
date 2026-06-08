@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import { Header } from "@/components/ui/header";
 import axios from "@/app/utils/axiosConfig";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { showSaveSuccessToast, showSaveErrorToast, showFetchErrorToast } from "@/lib/toast-utils";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,6 +28,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { fetchBusinessProfileWithHandlers } from "./configure-business-profile";
 
 interface NumberSequence {
   prefix: string;
@@ -274,6 +276,7 @@ export default function ConfigureBusinessPage() {
     name: "",
     phone: "",
     email: "",
+    companyRegistrationId: "",
     street: "",
     country: "",
     suburb: "",
@@ -294,77 +297,31 @@ export default function ConfigureBusinessPage() {
   useEffect(() => {
     const abortController = new AbortController();
 
-    const fetchBusinessProfile = async () => {
+    void (async () => {
       try {
-        const response = await axios.get(
-          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/business/profile`,
-          {
-            params: { workspaceId: id },
-            signal: abortController.signal,
-          }
+        await fetchBusinessProfileWithHandlers(
+          id,
+          abortController.signal,
+          setFormData,
+          setInvoiceSequence,
+          setPurchaseOrderSequence,
+          setQuoteSequence,
+          setDefaultLogoPreview,
+          setSquareLogoPreview,
+          setWideLogoPreview
         );
-
-        if (!abortController.signal.aborted) {
-          const data = response.data;
-          setFormData({
-            name: data.name || "",
-            phone: data.phone || "",
-            email: data.email || "",
-            street: data.address?.street || "",
-            country: data.address?.country || "",
-            suburb: data.address?.suburb || "",
-            state: data.address?.state || "",
-            postcode: data.address?.postcode || "",
-            abn: data.abn || "",
-            acn: data.acn || "",
-            workspaceId: id,
-            bankAccountName: data.bankDetails?.accountName || "",
-            bankName: data.bankDetails?.bankName || "",
-            bsb: data.bankDetails?.bsb || "",
-            accountNumber: data.bankDetails?.accountNumber || "",
-            paymentReference: data.bankDetails?.paymentReference || "",
-            accountsReceivableTerms: data.bankDetails?.accountsReceivableTerms || "",
-            accountsPayableTerms: data.bankDetails?.accountsPayableTerms || "",
-          });
-
-          // Set document numbering sequences
-          if (data.documentNumbering) {
-            if (data.documentNumbering.invoice) {
-              setInvoiceSequence(data.documentNumbering.invoice);
-            }
-            if (data.documentNumbering.purchaseOrder) {
-              setPurchaseOrderSequence(data.documentNumbering.purchaseOrder);
-            }
-            if (data.documentNumbering.quote) {
-              setQuoteSequence(data.documentNumbering.quote);
-            }
-          }
-
-          // Set logo previews
-          if (data.defaultLogo) {
-            setDefaultLogoPreview(data.defaultLogo);
-          } else {
-            setDefaultLogoPreview(null);
-          }
-          if (data.squareLogo) {
-            setSquareLogoPreview(data.squareLogo);
-          } else {
-            setSquareLogoPreview(null);
-          }
-          if (data.wideLogo) {
-            setWideLogoPreview(data.wideLogo);
-          } else {
-            setWideLogoPreview(null);
-          }
-        }
-      } catch (error) {
-        if (!axios.isCancel(error)) {
+      } catch (error: unknown) {
+        const err = error as { name?: string };
+        if (err.name !== "CanceledError" && err.name !== "AbortError") {
           console.error("Failed to fetch business profile:", error);
+          showFetchErrorToast(
+            "business profile",
+            (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+              "Failed to load business profile"
+          );
         }
       }
-    };
-
-    fetchBusinessProfile();
+    })();
 
     return () => {
       abortController.abort();
@@ -437,7 +394,7 @@ export default function ConfigureBusinessPage() {
         }
       );
 
-      if (response.data.status === 200) {
+      if (response.status === 200) {
         setShowError(false);
         setShowSuccess(true);
         setLogoFile(null);
@@ -446,11 +403,15 @@ export default function ConfigureBusinessPage() {
         setDefaultLogoRemoved(false);
         setSquareLogoRemoved(false);
         setWideLogoRemoved(false);
+        showSaveSuccessToast("Business profile");
         setTimeout(() => setShowSuccess(false), 2000);
       }
 
     } catch (error: any) {
       setShowSuccess(false);
+      const errorMessage = error.response?.data?.message || 'An unexpected error occurred';
+      showSaveErrorToast("business profile", errorMessage);
+      
       if (error.response?.data?.errors) {
         setErrors(error.response.data.errors);
       } else if (error.response?.data?.message) {
@@ -701,6 +662,18 @@ export default function ConfigureBusinessPage() {
                       />
                     </div>
                     <div className="space-y-2">
+                      <Label htmlFor="companyRegistrationId">Company Registration ID</Label>
+                      <Input
+                        id="companyRegistrationId"
+                        placeholder="NDIS of Aged Care Provider ID"
+                        value={formData.companyRegistrationId}
+                        onChange={handleInputChange}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
                       <Label htmlFor="phone">Phone Number</Label>
                       <Input
                         id="phone"
@@ -709,17 +682,16 @@ export default function ConfigureBusinessPage() {
                         onChange={handleInputChange}
                       />
                     </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label htmlFor="email">Business Email</Label>
-                    <Input
-                      id="email"
-                      type="email"
-                      placeholder="Enter business email"
-                      value={formData.email}
-                      onChange={handleInputChange}
-                    />
+                    <div className="space-y-2">
+                      <Label htmlFor="email">Business Email</Label>
+                      <Input
+                        id="email"
+                        type="email"
+                        placeholder="Enter business email"
+                        value={formData.email}
+                        onChange={handleInputChange}
+                      />
+                    </div>
                   </div>
                 </div>
 

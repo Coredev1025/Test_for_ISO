@@ -280,18 +280,53 @@ class QuoteValues extends ItemValues {
     }
 }
 
+class NDISPricingValues extends ItemValues {
+    constructor(data) {
+        super();
+        this.itemId = data.itemId;
+        this.serviceArea = data.serviceArea;
+        this.unit = data.unit;
+        this.unitAttr = data.unitAttr;
+        this.unitPrice = data.unitPrice || 0;
+        this.unitPriceAttr = data.unitPriceAttr || 0;
+    }
+
+    static validationSchema() {
+        return Joi.object({
+            itemId: Joi.string().required().messages({
+                'string.empty': 'Support Item Number is required.',
+                'any.required': 'Support Item Number is required.'
+            }),
+            serviceArea: Joi.string().required().messages({
+                'string.empty': 'Service Area is required.',
+                'any.required': 'Service Area is required.'
+            }),
+            unit: Joi.string().allow(null),
+            unitPrice: Joi.number().allow(null),
+            unitAttr:  Joi.string().required().messages({
+                'string.empty': 'Unit Attribute is required.',
+                'any.required': 'Unit Attribute is required.'
+            }),
+            unitPriceAttr:  Joi.string().required().messages({
+                'string.empty': 'Unit Price Attribute is required.',
+                'any.required': 'Unit Price Attribute is required.'
+            })
+        });
+    }
+}
+
 class IsoPlusLineItemValues extends ItemValues {
     constructor(data) {
         super();
-        this.description = data.description;
-        this.quantity = data.quantity;
-        this.unitAmount = data.unitAmount;
-        this.accountCode = data.accountCode;
-        this.discountRate = data.discountRate;
-        this.itemCode = data.itemCode;
-        this.taxType = data.taxType;
-        this.taxAmount = data.taxAmount;
-        this.lineAmount = data.lineAmount;
+        this.description = data.description || data.Description;
+        this.quantity = data.quantity || data.Quantity;
+        this.unitAmount = data.unitAmount || data.UnitAmount;
+        this.accountCode = data.accountCode || data.AccountCode;
+        this.discountRate = data.discountRate || data.DiscountRate;
+        this.itemCode = data.itemCode || data.ItemCode;
+        this.taxType = data.taxType || data.TaxType;
+        this.taxAmount = data.taxAmount || data.TaxAmount;
+        this.lineAmount = data.lineAmount || data.LineAmount;
     }
 
     static validationSchema() {
@@ -304,12 +339,15 @@ class IsoPlusLineItemValues extends ItemValues {
                 'number.base': 'Quantity must be a number.',
                 'any.required': 'Quantity is required.'
             }),
-            unitAmount: Joi.number().greater(0).required().messages({
+            unitAmount: Joi.number().invalid(0).required().messages({
                 'number.base': 'UnitAmount must be a number.',
-                'number.greater': 'UnitAmount must be greater than 0',
+                'any.invalid': 'UnitAmount must not be 0',
                 'any.required': 'UnitAmount is required.'
             }),
-            accountCode: Joi.string().allow(null, ''),
+            accountCode: Joi.string().required().messages({
+                'string.empty': 'AccountCode is required for Xero API.',
+                'any.required': 'AccountCode is required for Xero API.'
+            }),
             discountRate: Joi.number().min(0).max(100).allow(null).messages({
                 'number.base': 'DiscountRate must be a number.',
                 'number.min': 'DiscountRate must be between 0 and 100',
@@ -317,14 +355,16 @@ class IsoPlusLineItemValues extends ItemValues {
                 'any.required': 'DiscountRate is required.'
             }),
             itemCode: Joi.string().allow(null, ''),
-            taxType: Joi.string().allow(null, ''),
+            taxType: Joi.string().default('NONE').messages({
+                'string.base': 'TaxType must be a string.'
+            }),
             taxAmount: Joi.number().min(0).allow(null).messages({
                 'number.base': 'TaxAmount must be a number.',
                 'number.min': 'TaxAmount must be non-negative.'
             }),
-            lineAmount: Joi.number().min(0).allow(null).messages({
+            lineAmount: Joi.number().allow(null).messages({
                 'number.base': 'LineAmount must be a number.',
-                'number.min': 'LineAmount must be non-negative.'
+                'any.required': 'LineAmount is required.'
             })
         });
     }
@@ -333,23 +373,23 @@ class IsoPlusLineItemValues extends ItemValues {
 class IsoPlusInvoiceValues extends ItemValues {
     constructor(data) {
         super();
-        this.type = data.type;
-        this.contactID = data.contactID;
-        this.lineItems = (data.lineItems || []).map(item => new IsoPlusLineItemValues(item));
-        this.currencyCode = data.currencyCode;
-        this.lineAmountTypes = data.lineAmountTypes;
-        this.date = data.date;
-        this.dueDate = data.dueDate;
-        this.status = data.status;
-        this.reference = data.reference;
-        this.customerName = data.customerName;
-        this.amount = data.amount;
+        this.type = data.type || data.Type;
+        this.contactID = data.contactID || data.contact?.contactID || data.contact?.ContactID || data.Contact?.ContactID;
+        this.lineItems = (data.lineItems || data.LineItems || []).map(item => new IsoPlusLineItemValues(item));
+        this.currencyCode = data.currencyCode || data.CurrencyCode;
+        this.lineAmountTypes = data.lineAmountTypes || data.LineAmountTypes;
+        this.date = data.date || data.Date;
+        this.dueDate = data.dueDate || data.DueDate;
+        this.status = data.status || data.Status;
+        this.reference = data.reference || data.Reference;
+        this.customerName = data.customerName || data.customerName;
+        this.amount = data.amount || data.Amount;
     }
 
     static validationSchema() {
         return Joi.object({
-            type: Joi.string().valid('ACCPAY', 'ACCREC').required().messages({
-                'any.only': 'Type must be either ACCPAY or ACCREC',
+            type: Joi.string().valid('ACCPAY', 'ACCREC', 'QUOTE').required().messages({
+                'any.only': 'Type must be ACCPAY, ACCREC, or QUOTE',
                 'any.required': 'Type is required.'
             }),
             contactID: Joi.string().guid({ version: ['uuidv4', 'uuidv5'] }).required().messages({
@@ -367,7 +407,7 @@ class IsoPlusInvoiceValues extends ItemValues {
             }),
             date: Joi.date().allow(null, ''),
             dueDate: Joi.date().allow(null, ''),
-            status: Joi.string().valid('AUTHORISED', 'DRAFT').allow(null, '').messages({
+            status: Joi.string().valid('AUTHORISED', 'DRAFT').default('AUTHORISED').messages({
                 'any.only': 'Status must be either AUTHORISED or DRAFT'
             }),
             reference: Joi.string().allow(null, ''),
@@ -415,6 +455,9 @@ class Item {
             case 'IsoPlusInvoice':
                 schema = IsoPlusInvoiceValues.validationSchema();
                 break;
+            case 'NDISPricing':
+                schema = NDISPricingValues.validationSchema();
+                break;
             default:
                 throw new Error('Unknown item type');
         }
@@ -439,6 +482,7 @@ export {
     JobPlanningValues,
     ServiceFeeTypeValues,
     QuoteValues,
+    NDISPricingValues,
     IsoPlusLineItemValues,
     IsoPlusInvoiceValues,
     Item,

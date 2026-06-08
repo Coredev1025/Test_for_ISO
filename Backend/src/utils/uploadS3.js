@@ -5,6 +5,30 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+/** Blocks crafted region values (path/host injection) before @aws-sdk uses them — see AWS JS SDK v2 region advisory. */
+function assertSafeAwsSdkRegion(raw, label = 'AWS_REGION') {
+    if (raw == null || typeof raw !== 'string') {
+        throw new Error(`Invalid ${label}`);
+    }
+    const r = raw.trim().toLowerCase();
+    if (
+        r.length < 3 ||
+        r.length > 32 ||
+        !/^[a-z][a-z0-9-]*$/.test(r) ||
+        r.includes('.') ||
+        r.includes('/') ||
+        r.includes(':') ||
+        r.includes('@')
+    ) {
+        throw new Error(`${label} must be a valid AWS region identifier`);
+    }
+    return r;
+}
+
+const resolvedAwsRegion = process.env.AWS_REGION
+    ? assertSafeAwsSdkRegion(process.env.AWS_REGION)
+    : undefined;
+
 const checkS3ENV = (publicRead) => {
     if(publicRead) {
         if (!process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY || !process.env.AWS_REGION || !process.env.AWS_BUCKET_PUBLIC) {
@@ -18,7 +42,7 @@ const checkS3ENV = (publicRead) => {
 }
 
 const s3Client = new S3Client({
-    region: process.env.AWS_REGION,
+    region: resolvedAwsRegion,
     credentials: {
         accessKeyId: process.env.AWS_ACCESS_KEY_ID,
         secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
@@ -77,7 +101,7 @@ export const downloadFileFromS3Stream = async (key, downloadPath) => {
 export const getS3FileUrl = async (key, expiration = 3600, publicRead = true) => {
     checkS3ENV(publicRead);
     if (publicRead) {
-        return 'https://' + process.env.AWS_BUCKET_PUBLIC + '.s3.' + process.env.AWS_REGION + '.amazonaws.com/' + key.replace(/\+/g, '%2B');
+        return 'https://' + process.env.AWS_BUCKET_PUBLIC + '.s3.' + resolvedAwsRegion + '.amazonaws.com/' + key.replace(/\+/g, '%2B');
     } else {
         const params = {
             Bucket: process.env.AWS_BUCKET,
@@ -110,4 +134,41 @@ export const deleteFileFromS3 = async (key, publicRead = true) => {
         console.error('Error deleting file:', err);
         throw err;
     }
+};
+
+export const getS3File = async (key, publicRead = false) => {
+    checkS3ENV(publicRead);
+    const params = {
+        Bucket: publicRead ? process.env.AWS_BUCKET_PUBLIC : process.env.AWS_BUCKET,
+        Key: key,
+    };
+
+    try {
+        const data = await s3Client.send(new GetObjectCommand(params));
+        const chunks = [];
+        
+        for await (const chunk of data.Body) {
+            chunks.push(chunk);
+        }
+        
+        return Buffer.concat(chunks);
+    } catch (err) {
+        console.error('Error downloading file:', err);
+        throw err;
+    }
+};
+
+export const getContentType = (fileExtension) => {
+    const contentTypes = {
+        'png': 'image/png',
+        'jpg': 'image/jpeg',
+        'jpeg': 'image/jpeg',
+        'gif': 'image/gif',
+        'svg': 'image/svg+xml',
+        'webp': 'image/webp',
+        'bmp': 'image/bmp',
+        'ico': 'image/x-icon'
+    };
+    
+    return contentTypes[fileExtension] || 'application/octet-stream';
 };

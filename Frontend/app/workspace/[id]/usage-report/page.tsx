@@ -35,6 +35,12 @@ import {
 } from "recharts";
 import { NameType, ValueType } from "recharts/types/component/DefaultTooltipContent";
 
+function secureRandomInt(max: number): number {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0] % max;
+}
+
 // Mock data for the usage report
 const generateDailyData = (days: number) => {
   return Array.from({ length: days }).map((_, index) => {
@@ -43,12 +49,12 @@ const generateDailyData = (days: number) => {
     
     return {
       date: date.toISOString().split('T')[0],
-      "Purchase Order": Math.floor(Math.random() * 10),
-      "Invoice": Math.floor(Math.random() * 15),
-      "Quote": Math.floor(Math.random() * 8),
-      "Employee Agreement": Math.floor(Math.random() * 5),
-      "Contractor Agreement": Math.floor(Math.random() * 3),
-      "Xero API Calls": Math.floor(Math.random() * 50),
+      "Purchase Order": secureRandomInt(10),
+      "Invoice": secureRandomInt(15),
+      "Quote": secureRandomInt(8),
+      "Employee Agreement": secureRandomInt(5),
+      "Contractor Agreement": secureRandomInt(3),
+      "Xero API Calls": secureRandomInt(50),
     };
   });
 };
@@ -113,7 +119,7 @@ const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
   if (active && payload && payload.length) {
     return (
       <div className="bg-background border border-border rounded-lg p-3 shadow-lg">
-        <p className="font-medium mb-2">{label ? new Date(label).toLocaleDateString() : ''}</p>
+        <p className="font-medium mb-2">{label ? new Date(label).toLocaleDateString('en-AU') : ''}</p>
         {payload.map((entry) => (
           <div key={entry.name} className="flex items-center gap-2 text-sm">
             <div 
@@ -172,8 +178,8 @@ export default function UsageReportPage() {
           setDailyData(dailyResponse.data || generateDailyData(parseInt(dateRange)));
           setLoading(false);
         }
-      } catch (error) {
-        if (!axios.isCancel(error)) {
+      } catch (error: any) {
+        if (error.name != "CanceledError" && error.name != "AbortError") {
           console.error("Error fetching usage data:", error);
           // Fallback to mock data if API fails
           setUsageSummary(usageData);
@@ -254,7 +260,7 @@ export default function UsageReportPage() {
                       />
                       <XAxis 
                         dataKey="date"
-                        tickFormatter={(value) => new Date(value).toLocaleDateString()}
+                        tickFormatter={(value) => new Date(value).toLocaleDateString('en-AU')}
                         stroke="hsl(var(--border))"
                         fontSize={12}
                         tickMargin={8}

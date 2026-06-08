@@ -30,111 +30,35 @@ import {
   PaginationNext,
   PaginationPrevious,
 } from "@/components/ui/pagination";
-import { useEffect, useState } from "react";
-import axios from "@/app/utils/axiosConfig";
 import Spinner from "@/components/ui/spin";
-
-const ITEMS_PER_PAGE = 10;
-interface AuditTrailItem {
-  timestamp: string;
-  action: string;
-  user: string;
-  ipAddress: string;
-  detail: string;
-}
+import { useAuditTrailPage } from "./useAuditTrailPage";
 
 export default function AuditTrailPage() {
   const router = useRouter();
-  const id = usePathname().split('/')[2];
-  const [searchQuery, setSearchQuery] = useState("");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [actionFilter, setActionFilter] = useState<string>("all");
-  const [userFilter, setUserFilter] = useState<string>("all");
-  const [auditTrail, setAuditTrail] = useState<AuditTrailItem[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    const abortController = new AbortController();
-
-    const fetchAuditTrailData = async () => {
-      setLoading(true);
-      try {
-        const response = await axios.get(
-          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/audit/`,
-          {
-            params: { workspaceId: id },
-            signal: abortController.signal
-          }
-        );
-
-        let auditData = response.data
-          .map((item: any) => ({
-            action: item.action,
-            user: item.userEmail,
-            ipAddress: item.userIp,
-            detail: item.detail,
-            timestamp: new Date(item.createdAt).toLocaleString('en-AU', {
-              day: '2-digit',
-              month: '2-digit',
-              year: 'numeric',
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit',
-              hour12: true
-            }),
-            rawTimestamp: new Date(item.createdAt) // Add raw timestamp for sorting
-          }))
-        auditData = auditData.sort((a: any, b: any) => b.rawTimestamp.getTime() - a.rawTimestamp.getTime()); // Sort by raw timestamp in descending order
-
-        setAuditTrail(auditData);
-      } catch (error) {
-        if (!axios.isCancel(error)) {
-          console.error("Error fetching audit trail:", error);
-        }
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchAuditTrailData();
-
-    return () => {
-      abortController.abort();
-    };
-  }, [id]);
-
-  // Get unique actions and users for filters
-  const uniqueActions = Array.from(new Set(auditTrail.map(item => item.action)));
-  const uniqueUsers = Array.from(new Set(auditTrail.map(item => item.user)));
-
-  // Filter audit trail based on search and filters
-  const filteredAuditTrail = auditTrail.filter(item => {
-    const matchesSearch =
-      item.action.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.user.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.ipAddress.includes(searchQuery);
-
-    const matchesAction = actionFilter === "all" || item.action === actionFilter;
-    const matchesUser = userFilter === "all" || item.user === userFilter;
-
-    return matchesSearch && matchesAction && matchesUser;
-  });
-
-  const totalPages = Math.ceil(filteredAuditTrail.length / ITEMS_PER_PAGE);
-  const currentItems = filteredAuditTrail.slice(
-    (currentPage - 1) * ITEMS_PER_PAGE,
-    currentPage * ITEMS_PER_PAGE
-  );
+  const id = usePathname().split("/")[2];
+  const {
+    searchQuery,
+    setSearchQuery,
+    currentPage,
+    setCurrentPage,
+    actionFilter,
+    setActionFilter,
+    userFilter,
+    setUserFilter,
+    loading,
+    totalItems,
+    totalPages,
+    uniqueActions,
+    uniqueUsers,
+    filteredAuditTrail,
+    currentItems,
+  } = useAuditTrailPage(id);
 
   return (
     <div className="min-h-screen bg-background">
       <Header />
       <div className="container mx-auto py-8">
-        <Button
-          variant="ghost"
-          className="mb-6"
-          onClick={() => router.back()}
-        >
+        <Button variant="ghost" className="mb-6" onClick={() => router.back()}>
           <ArrowLeft className="h-4 w-4 mr-2" />
           Back to Workspace
         </Button>
@@ -144,9 +68,7 @@ export default function AuditTrailPage() {
             <div className="flex items-center justify-between mb-6">
               <div>
                 <h1 className="text-2xl font-bold">Audit Trail</h1>
-                <p className="text-muted-foreground">
-                  Track all activities and changes in your workspace
-                </p>
+                <p className="text-muted-foreground">Track all activities and changes in your workspace</p>
               </div>
               <Button variant="outline" className="gap-2 hidden">
                 <Download className="h-4 w-4" />
@@ -154,7 +76,6 @@ export default function AuditTrailPage() {
               </Button>
             </div>
 
-            {/* Search and Filters */}
             <div className="flex flex-wrap gap-4 mb-6">
               <div className="flex-1 min-w-[200px]">
                 <div className="relative">
@@ -162,14 +83,23 @@ export default function AuditTrailPage() {
                   <Input
                     placeholder="Search audit trail..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setCurrentPage(1);
+                    }}
                     className="pl-9"
                   />
                 </div>
               </div>
 
               <div className="flex gap-4">
-                <Select value={actionFilter} onValueChange={setActionFilter}>
+                <Select
+                  value={actionFilter}
+                  onValueChange={(value) => {
+                    setActionFilter(value);
+                    setCurrentPage(1);
+                  }}
+                >
                   <SelectTrigger className="w-[200px]">
                     <Filter className="h-4 w-4 mr-2" />
                     <SelectValue placeholder="Filter by action" />
@@ -177,12 +107,20 @@ export default function AuditTrailPage() {
                   <SelectContent>
                     <SelectItem value="all">All Actions</SelectItem>
                     {uniqueActions.map((action, index) => (
-                      <SelectItem key={index} value={action || "unknown"}>{action || "Unknown Action"}</SelectItem>
+                      <SelectItem key={index} value={action || "unknown"}>
+                        {action || "Unknown Action"}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
 
-                <Select value={userFilter} onValueChange={setUserFilter}>
+                <Select
+                  value={userFilter}
+                  onValueChange={(value) => {
+                    setUserFilter(value);
+                    setCurrentPage(1);
+                  }}
+                >
                   <SelectTrigger className="w-[200px]">
                     <Filter className="h-4 w-4 mr-2" />
                     <SelectValue placeholder="Filter by user" />
@@ -190,14 +128,15 @@ export default function AuditTrailPage() {
                   <SelectContent>
                     <SelectItem value="all">All Users</SelectItem>
                     {uniqueUsers.map((user, index) => (
-                      <SelectItem key={index} value={user || "unknown"}>{user || "Unknown User"}</SelectItem>
+                      <SelectItem key={index} value={user || "unknown"}>
+                        {user || "Unknown User"}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
             </div>
 
-            {/* Audit Trail Table */}
             <Table>
               <TableHeader>
                 <TableRow>
@@ -211,77 +150,78 @@ export default function AuditTrailPage() {
               <TableBody>
                 {currentItems.map((item, index) => (
                   <TableRow key={index}>
-                    <TableCell className="whitespace-nowrap">
-                      {item.timestamp}
-                    </TableCell>
+                    <TableCell className="whitespace-nowrap">{item.timestamp}</TableCell>
                     <TableCell>{item.action}</TableCell>
                     <TableCell>{item.user}</TableCell>
                     <TableCell className="font-mono">{item.ipAddress}</TableCell>
                     <TableCell className="max-w-xs truncate">
-                      <span className="text-muted-foreground">
-                        {item.detail}
-                      </span>
+                      <span className="text-muted-foreground">{item.detail}</span>
                     </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
 
-            {loading ?
+            {loading ? (
               <div className="flex flex-col items-center justify-center py-16">
                 Loading audit trail...
-                <span className="ml-2"><Spinner /></span>
+                <span className="ml-2">
+                  <Spinner />
+                </span>
               </div>
-            : totalPages == 0 ?
-              <div className="flex flex-col items-center justify-center py-16">
-                No audit trail found
+            ) : filteredAuditTrail.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-16">No audit trail found</div>
+            ) : (
+              <div className="text-sm text-muted-foreground mt-4">
+                Showing {filteredAuditTrail.length} of {totalItems} entries (Page {currentPage} of {totalPages})
               </div>
-            : <></>}
+            )}
 
-            {/* Pagination */}
-            <div className="mt-4 flex justify-center">
-              <Pagination>
-                <PaginationContent>
-                  <PaginationItem>
-                    <PaginationPrevious
-                      onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
-                      className={currentPage === 1 ? "pointer-events-none opacity-50" : "cursor-pointer"}
-                    />
-                  </PaginationItem>
+            {!loading && totalPages > 0 && (
+              <div className="mt-4 flex justify-center">
+                <Pagination>
+                  <PaginationContent>
+                    <PaginationItem>
+                      <PaginationPrevious
+                        onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
+                        className={currentPage === 1 ? "pointer-events-none opacity-50" : "cursor-pointer"}
+                      />
+                    </PaginationItem>
 
-                  {Array.from({ length: totalPages }, (_, i) => i + 1)
-                    .filter(page =>
-                      page === 1 ||
-                      page === totalPages ||
-                      (page >= currentPage - 1 && page <= currentPage + 1)
-                    )
-                    .map((page, i, arr) => (
-                      <div key={`pagination-${page}`} style={{ display: "flex" }}>
-                        {i > 0 && arr[i - 1] !== page - 1 && (
+                    {Array.from({ length: totalPages }, (_, i) => i + 1)
+                      .filter(
+                        (page) =>
+                          page === 1 ||
+                          page === totalPages ||
+                          (page >= currentPage - 1 && page <= currentPage + 1),
+                      )
+                      .map((page, i, arr) => (
+                        <div key={`pagination-${page}`} style={{ display: "flex" }}>
+                          {i > 0 && arr[i - 1] !== page - 1 && (
+                            <PaginationItem>
+                              <PaginationEllipsis />
+                            </PaginationItem>
+                          )}
                           <PaginationItem>
-                            <PaginationEllipsis />
+                            <PaginationLink onClick={() => setCurrentPage(page)} isActive={currentPage === page}>
+                              {page}
+                            </PaginationLink>
                           </PaginationItem>
-                        )}
-                        <PaginationItem>
-                          <PaginationLink
-                            onClick={() => setCurrentPage(page)}
-                            isActive={currentPage === page}
-                          >
-                            {page}
-                          </PaginationLink>
-                        </PaginationItem>
-                      </div>
-                    ))}
+                        </div>
+                      ))}
 
-                  <PaginationItem>
-                    <PaginationNext
-                      onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))}
-                      className={currentPage === totalPages ? "pointer-events-none opacity-50" : "cursor-pointer"}
-                    />
-                  </PaginationItem>
-                </PaginationContent>
-              </Pagination>
-            </div>
+                    <PaginationItem>
+                      <PaginationNext
+                        onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))}
+                        className={
+                          currentPage === totalPages ? "pointer-events-none opacity-50" : "cursor-pointer"
+                        }
+                      />
+                    </PaginationItem>
+                  </PaginationContent>
+                </Pagination>
+              </div>
+            )}
           </Card>
         </div>
       </div>

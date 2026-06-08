@@ -22,7 +22,7 @@ export default function PDFOutputDetailPage() {
     const fetchPDFOutputHistory = async () => {
       try {
         const response = await axios.get(
-          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/pdf`,
+          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/pdf-links`,
           {
             params: { workspaceId: id },
             signal: abortController.signal
@@ -49,8 +49,8 @@ export default function PDFOutputDetailPage() {
           }));
           setAllPdfOutputs(result);
         }
-      } catch (error) {
-        if (!axios.isCancel(error)) {
+      } catch (error: any) {
+        if (error.name != "CanceledError" && error.name != "AbortError") {
           console.error("Error fetching PDF outputs:", error);
         }
       }
@@ -107,7 +107,7 @@ export default function PDFOutputDetailPage() {
                   <h3 className="text-sm font-medium text-muted-foreground">Created By</h3>
                   <p className="text-sm">{output.createdBy}</p>
                   <p className="text-sm text-muted-foreground">
-                    {new Date(output.createdAt).toLocaleString()}
+                    {new Date(output.createdAt).toLocaleString('en-AU')}
                   </p>
                 </div>
 
@@ -116,7 +116,7 @@ export default function PDFOutputDetailPage() {
                     <h3 className="text-sm font-medium text-muted-foreground">Signed By</h3>
                     <p className="text-sm">{output.signedBy}</p>
                     <p className="text-sm text-muted-foreground">
-                      {new Date(output.signedAt).toLocaleString()}
+                      {new Date(output.signedAt).toLocaleString('en-AU')}
                     </p>
                   </div>
                 )}

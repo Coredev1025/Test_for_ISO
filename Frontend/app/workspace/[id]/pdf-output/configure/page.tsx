@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/ui/header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -78,8 +78,8 @@ export default function ConfigurePDFPage() {
         if (!abortController.signal.aborted && response.status === 200) {
           setConfig(response.data);
         }
-      } catch (error) {
-        if (!axios.isCancel(error)) {
+      } catch (error: any) {
+        if (error.name != "CanceledError" && error.name != "AbortError") {
           console.error("Error fetching PDF configuration:", error);
         }
       }
@@ -108,8 +108,8 @@ export default function ConfigurePDFPage() {
       if (!abortController.signal.aborted) {
         router.push(`/workspace/${id}/pdf-output`);
       }
-    } catch (error) {
-      if (!axios.isCancel(error)) {
+    } catch (error: any) {
+      if (error.name != "CanceledError" && error.name != "AbortError") {
         console.error("Error saving PDF configuration:", error);
       }
     } finally {
@@ -310,7 +310,14 @@ export default function ConfigurePDFPage() {
                 onClick={handleSave} 
                 disabled={loading}
               >
-                {loading ? "Saving..." : "Save Configuration"}
+                {loading ? (
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Saving...
+                  </span>
+                ) : (
+                  "Save Configuration"
+                )}
               </Button>
             </div>
           </Card>

@@ -45,10 +45,19 @@ const EXPORT_FORMATS = [
 export default function ExportPage() {
   const router = useRouter();
   const pathname = usePathname();
-  const { workspaces } = useAppContext();
+  const { workspaces, setCurrentWorkspaceId } = useAppContext();
   const [boards, setBoards] = useState<Board[]>([]);
   const id = pathname.split("/")[2];
   const boardId = pathname.split("/")[4];
+  
+  useEffect(() => {
+    if (id) {
+      setCurrentWorkspaceId(id);
+    }
+    return () => {
+      setCurrentWorkspaceId(null);
+    };
+  }, [id, setCurrentWorkspaceId]);
   
   useEffect(() => {
     const abortController = new AbortController();
@@ -67,14 +76,14 @@ export default function ExportPage() {
             response.data.board.map(async (board: any) => {
               try {
                 const boardResponse = await axios.get(
-                  `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/boards?id=${board.id}`,
+                  `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/boards?id=${boardId}`,
                   {
                     signal: abortController.signal
                   }
                 );
                 return { ...board, label: boardResponse.data.board.label || null };
-              } catch (error) {
-                if (!axios.isCancel(error)) {
+              } catch (error: any) {
+                if (error.name != "CanceledError" && error.name != "AbortError") {
                   console.error("Error fetching board:", error);
                 }
                 return { ...board, label: null };
@@ -82,8 +91,8 @@ export default function ExportPage() {
             })
           );
           setBoards(data);
-        } catch (error) {
-          if (!axios.isCancel(error)) {
+        } catch (error: any) {
+          if (error.name != "CanceledError" && error.name != "AbortError") {
             console.error("Error fetching boards:", error);
           }
         }

@@ -2,15 +2,16 @@
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ArrowLeft, Clock } from "lucide-react";
+import { ArrowLeft, Clock, Loader2 } from "lucide-react";
 import { useRouter, usePathname } from "next/navigation";
 import { useEffect, useState, useCallback } from "react";
 import { Header } from "@/components/ui/header";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { toast } from "sonner";
+import { showSuccessToast, showErrorToast } from "@/lib/toast-utils";
 import { useAppContext } from "@/app/context";
 import axios from "@/app/utils/axiosConfig";
+import { isOwnerOrSupport } from "@/lib/access";
 
 interface Board {
   id: string;
@@ -23,49 +24,65 @@ export default function TimeTrackingPage() {
   const pathname = usePathname();
   const [boards, setBoards] = useState<Board[]>([]);
   const [timeTrackingEnabled, setTimeTrackingEnabled] = useState(false);
-  const { workspaces } = useAppContext();
+  const [isSaving, setIsSaving] = useState(false);
+  const { workspaces, user, setCurrentWorkspaceId } = useAppContext();
+  const hasAccess = isOwnerOrSupport(user);
+
+  useEffect(() => {
+    if (!hasAccess) {
+      router.replace("/workspace/access-denied");
+    }
+  }, [hasAccess, router]);
   const id = pathname.split("/")[2];
   const boardId = pathname.split("/")[4];
+
+  useEffect(() => {
+    if (id) {
+      setCurrentWorkspaceId(id);
+    }
+    return () => {
+      setCurrentWorkspaceId(null);
+    };
+  }, [id, setCurrentWorkspaceId]);
 
   useEffect(() => {
     const abortController = new AbortController();
 
     const fetchBoards = async () => {
-      if (boards.length === 0) {
-        try {
-          const response = await axios.get(
-            `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/workspaces/boards?workspaceId=${id}`,
-            {
-              signal: abortController.signal
-            }
-          );
+      if (!hasAccess || boards.length !== 0) return;
+      try {
+        const response = await axios.get(
+          `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/workspaces/boards?workspaceId=${id}`,
+          {
+            signal: abortController.signal
+          }
+        );
 
-          const data: Board[] = await Promise.all(
-            response.data.board.map(async (board: any) => {
-              try {
-                const boardResponse = await axios.get(
-                  `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/boards?id=${board.id}`,
-                  {
-                    signal: abortController.signal
-                  }
-                );
-                return { ...board, label: boardResponse.data.board.label };
-              } catch (error) {
-                if (!axios.isCancel(error)) {
-                  console.error("Error fetching board:", error);
+        const data: Board[] = await Promise.all(
+          response.data.board.map(async (board: any) => {
+            try {
+              const boardResponse = await axios.get(
+                `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/boards?id=${boardId}`,
+                {
+                  signal: abortController.signal
                 }
-                return { ...board, label: null };
+              );
+              return { ...board, label: boardResponse.data.board.label };
+            } catch (error: any) {
+              if (error.name != "CanceledError" && error.name != "AbortError") {
+                console.error("Error fetching board:", error);
               }
-            })
-          );
+              return { ...board, label: null };
+            }
+          })
+        );
 
-          if (!abortController.signal.aborted) {
-            setBoards(data);
-          }
-        } catch (error) {
-          if (!axios.isCancel(error)) {
-            console.error("Error fetching boards:", error);
-          }
+        if (!abortController.signal.aborted) {
+          setBoards(data);
+        }
+      } catch (error: any) {
+        if (error.name != "CanceledError" && error.name != "AbortError") {
+          console.error("Error fetching boards:", error);
         }
       }
     };
@@ -75,19 +92,31 @@ export default function TimeTrackingPage() {
     return () => {
       abortController.abort();
     };
-  }, [id, boards.length]);
+  }, [id, boards.length, hasAccess]);
 
   const workspace = workspaces.find(workspace => workspace.id.toString() === id);
   const board = boards.find(b => b.id === boardId);
+
+  if (!hasAccess) {
+    return null;
+  }
 
   if (!workspace || !board) {
     return null;
   }
 
-  const handleSaveSettings = () => {
-    // Save settings
-    toast.success("Time tracking settings saved successfully");
-    router.push(`/workspace/${id}/board/${boardId}`);
+  const handleSaveSettings = async () => {
+    setIsSaving(true);
+    try {
+      // Save settings
+      showSuccessToast("Time tracking settings saved successfully");
+      router.push(`/workspace/${id}/board/${boardId}`);
+    } catch (error: any) {
+      console.error("Error saving time tracking settings:", error);
+      showErrorToast("Failed to save time tracking settings");
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -136,8 +165,16 @@ export default function TimeTrackingPage() {
                 <Button 
                   className="w-full"
                   onClick={handleSaveSettings}
+                  disabled={isSaving}
                 >
-                  Save Settings
+                  {isSaving ? (
+                    <span className="flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Saving...
+                    </span>
+                  ) : (
+                    "Save Settings"
+                  )}
                 </Button>
               </div>
             </div>
